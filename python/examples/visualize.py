@@ -57,16 +57,16 @@ def zoom(cx, cy, k, ox, oy):
 
 
 def preview():
-    s = Svg(1000, 580, "MouseNoise — trajetórias humanizadas")
+    s = Svg(1000, 600, "MouseNoise — trajetórias humanizadas")
     moves = [((80, 90), (480, 90)), ((560, 190), (920, 110)), ((480, 240), (90, 240)),
-             ((80, 350), (930, 290)), ((540, 490), (930, 350)), ((470, 510), (90, 510))]
+             ((80, 350), (930, 290)), ((540, 470), (930, 340)), ((470, 490), (90, 490))]
     for i, (a, b) in enumerate(moves):
         s.path(generate_path(a, b, "robotic", i), GRAY, 1, dash="4 4")
         for k, (prof, col) in enumerate([("natural", INK), ("fast", RED)]):
             pts = generate_path(a, b, prof, seed=100 + i * 10 + k)
             s.path(pts, col, 1.6)
             s.path(pts[::3], col, 0, dots=1.4)
-    s.text(24, 560, "preto: natural · vermelho: fast · tracejado: linha reta robótica · pontos = amostras no tempo", 13)
+    s.text(24, 584, "preto: natural · vermelho: fast · tracejado: linha reta robótica · pontos = amostras no tempo", 13)
     s.save("preview.svg")
 
 
