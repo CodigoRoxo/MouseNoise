@@ -6,7 +6,7 @@ import sys
 import time
 from typing import Callable, Optional, Protocol, Sequence
 
-from .path import Point, generate_path, lround, to_deltas
+from .path import Point, Tracker, generate_path, lround, to_deltas
 from .profile import Profile, get_profile
 
 
@@ -253,3 +253,81 @@ class Mouse:
         self.backend.press(button)
         time.sleep(0.07)
         self.backend.release(button)
+
+    def tracker(self, start: Optional[Sequence[float]] = None,
+                target_width: Optional[float] = None,
+                speed: Optional[float] = None,
+                lead: float = 1.0) -> Tracker:
+        """Cria um :class:`Tracker` para perseguir um alvo em movimento."""
+        pos = (0.0, 0.0) if (start is None and self.relative) else (start or self.backend.position())
+        return Tracker(pos, self.profile, self._next_seed(),
+                       target_width=target_width, speed=self._eff_speed(speed), lead=lead)
+
+    def follow(self, target_fn: Callable[[], Optional[Sequence[float]]],
+               target_width: Optional[float] = None,
+               speed: Optional[float] = None,
+               lead: float = 1.0) -> None:
+        """Segue um alvo móvel em tempo real enquanto ``target_fn()`` retornar ``(x, y)``.
+
+        Quando ``target_fn()`` retornar ``None`` (ex.: botão solto), o loop encerra.
+        Preserva velocidade e projeta o ponto futuro do alvo a cada passo.
+        """
+        tr = self.tracker(self.backend.position(), target_width=target_width, speed=speed, lead=lead)
+        dt_nom = 1.0 / tr.profile.sample_rate
+        t_prev = time.perf_counter()
+        last_xy = None
+        while True:
+            target = target_fn()
+            if target is None:
+                break
+            now = time.perf_counter()
+            dt = max(1e-4, now - t_prev)
+            t_prev = now
+            if self.relative:
+                dx, dy, _ = tr.step_delta(target, dt)
+                if dx != 0 or dy != 0:
+                    self.backend.move_relative(dx, dy)
+            else:
+                pt = tr.step(target, dt)
+                xy = (lround(pt.x), lround(pt.y))
+                if xy != last_xy:
+                    self.backend.move(*xy)
+                    last_xy = xy
+            sleep_for = dt_nom - (time.perf_counter() - now)
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+
+    def follow_by(self, offset_fn: Callable[[], Optional[Sequence[float]]],
+                  target_width: Optional[float] = None,
+                  speed: Optional[float] = None,
+                  lead: float = 1.0) -> None:
+        """Segue um alvo móvel cujo deslocamento ``(ox, oy)`` é relativo ao cursor.
+
+        Desacopla o movimento do próprio cursor da velocidade estimada do alvo no mundo.
+        Encerra quando ``offset_fn()`` retornar ``None``.
+        """
+        tr = self.tracker((0.0, 0.0), target_width=target_width, speed=speed, lead=lead)
+        dt_nom = 1.0 / tr.profile.sample_rate
+        t_prev = time.perf_counter()
+        ox0, oy0 = (0, 0) if self.relative else self.backend.position()
+        last_xy = None
+        while True:
+            offset = offset_fn()
+            if offset is None:
+                break
+            now = time.perf_counter()
+            dt = max(1e-4, now - t_prev)
+            t_prev = now
+            if self.relative:
+                dx, dy, _ = tr.step_by(offset, dt)
+                if dx != 0 or dy != 0:
+                    self.backend.move_relative(dx, dy)
+            else:
+                pt = tr.step((tr.x + float(offset[0]), tr.y + float(offset[1])), dt)
+                xy = (lround(ox0 + pt.x), lround(oy0 + pt.y))
+                if xy != last_xy:
+                    self.backend.move(*xy)
+                    last_xy = xy
+            sleep_for = dt_nom - (time.perf_counter() - now)
+            if sleep_for > 0:
+                time.sleep(sleep_for)

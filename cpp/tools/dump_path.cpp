@@ -26,9 +26,30 @@ int main(int argc, char** argv) {
         p.speed = std::atof(argv[8]);
     }
     uint64_t seed = std::strtoull(argv[2], nullptr, 10);
-    auto path = generate_path({std::atof(argv[3]), std::atof(argv[4])},
-                              {std::atof(argv[5]), std::atof(argv[6])}, p, seed);
-    if (argc == 10) {
+    Vec2 start{std::atof(argv[3]), std::atof(argv[4])};
+    Vec2 end{std::atof(argv[5]), std::atof(argv[6])};
+    std::string mode = (argc == 10) ? argv[9] : "";
+    if (mode == "t" || mode == "td") {
+        Tracker tr(start, p, seed);
+        double dt = 1.0 / p.sample_rate;
+        Vec2 g = end;
+        for (int step = 1; step <= 140; ++step) {
+            if (step >= 25 && step < 100) {
+                g.x += 400.0 * dt;
+                g.y += 250.0 * dt;
+            }
+            if (mode == "td") {
+                Delta d = tr.step_delta(g, dt);
+                std::printf("%d,%d,%.17g\n", d.dx, d.dy, d.t);
+            } else {
+                Point pt = tr.step(g, dt);
+                std::printf("%.17g,%.17g,%.17g\n", pt.x, pt.y, pt.t);
+            }
+        }
+        return 0;
+    }
+    auto path = generate_path(start, end, p, seed);
+    if (mode == "d") {
         for (auto& d : to_deltas(path)) std::printf("%d,%d,%.17g\n", d.dx, d.dy, d.t);
     } else {
         for (auto& pt : path) std::printf("%.17g,%.17g,%.17g\n", pt.x, pt.y, pt.t);

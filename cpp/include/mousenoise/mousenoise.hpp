@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <optional>
 #include <random>
 #include <stdexcept>
 #include <thread>
@@ -204,7 +205,7 @@ inline uint64_t random_seed() {
     return (static_cast<uint64_t>(rd()) << 32) ^ rd();
 }
 
-inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, uint64_t seed) {
+inline void validate_profile(const Profile& p) {
     if (p.speed <= 0.0) throw std::invalid_argument("speed deve ser > 0");
     if (p.sample_rate <= 0.0) throw std::invalid_argument("sample_rate deve ser > 0");
     if (p.target_width <= 0.0) throw std::invalid_argument("target_width deve ser > 0");
@@ -214,6 +215,10 @@ inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, 
     if (p.timing_jitter < 0.0 || p.timing_jitter >= 1.0) {
         throw std::invalid_argument("timing_jitter deve estar em [0, 1)");
     }
+}
+
+inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, uint64_t seed) {
+    validate_profile(p);
     double dx = end.x - start.x, dy = end.y - start.y;
     double dist = std::hypot(dx, dy);
     if (dist < 0.5) return {{end.x, end.y, 0.0}};
@@ -279,6 +284,132 @@ inline std::vector<Delta> to_deltas(const std::vector<Point>& path) {
     }
     return out;
 }
+
+// ---------------------------------------------------------------- Tracker (SPEC §3.3)
+class Tracker {
+public:
+    Tracker(Vec2 start, Profile p, uint64_t seed, double lead = 1.0)
+        : profile(p), lead(lead), x(start.x), y(start.y), gx(start.x), gy(start.y),
+          rx_(std::lround(start.x)), ry_(std::lround(start.y)),
+          rng_(seed), n_wob_(rng_), n_tx_(rng_), n_ty_(rng_) {
+        validate_profile(profile);
+        double arc_s = rng_.sign();
+        double arc_m = rng_.uniform(0.4, 1.0);
+        arc_bias_ = arc_s * profile.arc_strength * arc_m;
+        double ov_u = rng_.uniform(0.4, 1.0);
+        zeta_ = 1.0 - 0.35 * profile.overshoot_chance * ov_u;
+    }
+
+    Tracker(Vec2 start = {0.0, 0.0}, Profile p = {}, double lead = 1.0)
+        : Tracker(start, p, random_seed(), lead) {}
+
+    Vec2 predicted_target() const {
+        double dist = std::hypot(gx - x, gy - y);
+        double w = wn(dist);
+        double lead_t = (std::min)(0.35, (std::max)(0.0, lead * (2.0 * zeta_ / w)));
+        return {gx + vgx * lead_t, gy + vgy * lead_t};
+    }
+
+    Point step(Vec2 target, double dt = 0.0) {
+        double dt_val = (dt <= 0.0) ? (1.0 / profile.sample_rate) : dt;
+        if (!has_target) {
+            gx = target.x; gy = target.y;
+            has_target = true;
+        } else {
+            double raw_vx = (target.x - gx) / dt_val;
+            double raw_vy = (target.y - gy) / dt_val;
+            double raw_spd = std::hypot(raw_vx, raw_vy);
+            double max_v = 2500.0 * profile.speed;
+            if (raw_spd > max_v) {
+                double sc = max_v / raw_spd;
+                raw_vx *= sc; raw_vy *= sc;
+            }
+            double alpha = dt_val / (0.04 + dt_val);
+            vgx += alpha * (raw_vx - vgx);
+            vgy += alpha * (raw_vy - vgy);
+            gx = target.x; gy = target.y;
+        }
+
+        int k = (std::max)(1, static_cast<int>(std::ceil(dt_val * profile.sample_rate - 1e-9)));
+        double h = dt_val / k;
+
+        for (int i = 0; i < k; ++i) {
+            t += h;
+            double dx = gx - x, dy = gy - y;
+            double dist = std::hypot(dx, dy);
+            double w = wn(dist);
+            double lead_t = (std::min)(0.35, (std::max)(0.0, lead * (2.0 * zeta_ / w)));
+            double aim_x = gx + vgx * lead_t, aim_y = gy + vgy * lead_t;
+
+            double ax = (w * w) * (aim_x - x) - 2.0 * zeta_ * w * vx;
+            double ay = (w * w) * (aim_y - y) - 2.0 * zeta_ * w * vy;
+
+            double spd = std::hypot(vx, vy);
+            double ux = 1.0, uy = 0.0;
+            if (spd > 1.0) { ux = vx / spd; uy = vy / spd; }
+            else if (dist > 1e-6) { ux = dx / dist; uy = dy / dist; }
+            double px = -uy, py = ux;
+
+            double lat_fade = (std::min)(1.0, dist / (profile.target_width * 3.0));
+            double lat = w * spd * lat_fade * (
+                arc_bias_ + profile.wobble * 3.0 * n_wob_(t * profile.wobble_frequency)
+            );
+            vx += (ax + px * lat) * h;
+            vy += (ay + py * lat) * h;
+            x += vx * h;
+            y += vy * h;
+        }
+
+        double spd = std::hypot(vx, vy);
+        double dist = std::hypot(gx - x, gy - y);
+        double v_targ = std::hypot(vgx, vgy);
+        if (dist < 0.5 && spd < 5.0 && v_targ < 5.0) {
+            x = gx; y = gy; vx = 0.0; vy = 0.0;
+            return {gx, gy, t};
+        }
+        double act = (std::min)(1.0, spd / 80.0);
+        double tf_trem = profile.tremor_px * act;
+        return {x + tf_trem * n_tx_(t * 12.0), y + tf_trem * n_ty_(t * 12.0), t};
+    }
+
+    Delta step_delta(Vec2 target, double dt = 0.0) {
+        Point pt = step(target, dt);
+        long nx = std::lround(pt.x), ny = std::lround(pt.y);
+        int dx = static_cast<int>(nx - rx_), dy = static_cast<int>(ny - ry_);
+        rx_ = nx; ry_ = ny;
+        return {dx, dy, pt.t};
+    }
+
+    Delta step_by(Vec2 offset, double dt = 0.0) {
+        return step_delta({x + offset.x, y + offset.y}, dt);
+    }
+
+    bool settled(double tol_px = 1.0, double tol_vel = 15.0) const {
+        return has_target
+            && std::hypot(gx - x, gy - y) <= tol_px
+            && std::hypot(vx, vy) <= tol_vel
+            && std::hypot(vgx, vgy) <= tol_vel;
+    }
+
+    Profile profile;
+    double lead = 1.0;
+    double x = 0.0, y = 0.0, vx = 0.0, vy = 0.0;
+    double gx = 0.0, gy = 0.0, vgx = 0.0, vgy = 0.0;
+    double t = 0.0;
+    bool has_target = false;
+
+private:
+    double wn(double dist) const {
+        double tf = profile.fitts_a + profile.fitts_b * std::log2(dist / profile.target_width + 1.0);
+        tf = (std::min)(profile.max_duration, (std::max)(profile.min_duration, tf / profile.speed));
+        return 5.8 / tf;
+    }
+
+    long rx_ = 0, ry_ = 0;
+    Rng rng_;
+    Noise1D n_wob_, n_tx_, n_ty_;
+    double arc_bias_ = 0.0, zeta_ = 1.0;
+};
 
 // ---------------------------------------------------------------- Playback
 using MoveFn = std::function<void(int x, int y)>;
@@ -355,6 +486,68 @@ public:
         std::this_thread::sleep_for(std::chrono::milliseconds(70));
         button(MOUSEEVENTF_LEFTUP);
     }
+
+    Tracker tracker(double target_width = 0, double speed = 1.0, double lead = 1.0) const {
+        Vec2 start = relative_ ? Vec2{0.0, 0.0} : position();
+        return Tracker(start, tuned(target_width, speed), random_seed(), lead);
+    }
+
+    // Segue um alvo móvel enquanto target_fn() retornar coordenadas.
+    void follow(const std::function<std::optional<Vec2>()>& target_fn,
+                double target_width = 0, double speed = 1.0, double lead = 1.0) const {
+        using clock = std::chrono::steady_clock;
+        Profile p = tuned(target_width, speed);
+        Tracker tr(position(), p, random_seed(), lead);
+        double dt_nom = 1.0 / p.sample_rate;
+        auto t_prev = clock::now();
+        int lx = INT32_MIN, ly = INT32_MIN;
+        while (true) {
+            auto target = target_fn();
+            if (!target) break;
+            auto now = clock::now();
+            double dt = (std::max)(1e-4, std::chrono::duration<double>(now - t_prev).count());
+            t_prev = now;
+            if (relative_) {
+                Delta d = tr.step_delta(*target, dt);
+                if (d.dx != 0 || d.dy != 0) send_rel(d.dx, d.dy);
+            } else {
+                Point pt = tr.step(*target, dt);
+                int x = static_cast<int>(std::lround(pt.x)), y = static_cast<int>(std::lround(pt.y));
+                if (x != lx || y != ly) { SetCursorPos(x, y); lx = x; ly = y; }
+            }
+            auto due = now + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(dt_nom));
+            std::this_thread::sleep_until(due);
+        }
+    }
+
+    // Segue um alvo móvel cujo deslocamento (ox, oy) é relativo ao cursor.
+    void follow_by(const std::function<std::optional<Vec2>()>& offset_fn,
+                   double target_width = 0, double speed = 1.0, double lead = 1.0) const {
+        using clock = std::chrono::steady_clock;
+        Profile p = tuned(target_width, speed);
+        Tracker tr({0.0, 0.0}, p, random_seed(), lead);
+        double dt_nom = 1.0 / p.sample_rate;
+        auto t_prev = clock::now();
+        Vec2 o = relative_ ? Vec2{0.0, 0.0} : position();
+        int lx = INT32_MIN, ly = INT32_MIN;
+        while (true) {
+            auto offset = offset_fn();
+            if (!offset) break;
+            auto now = clock::now();
+            double dt = (std::max)(1e-4, std::chrono::duration<double>(now - t_prev).count());
+            t_prev = now;
+            if (relative_) {
+                Delta d = tr.step_by(*offset, dt);
+                if (d.dx != 0 || d.dy != 0) send_rel(d.dx, d.dy);
+            } else {
+                Point pt = tr.step({tr.x + offset->x, tr.y + offset->y}, dt);
+                int x = static_cast<int>(std::lround(o.x + pt.x)), y = static_cast<int>(std::lround(o.y + pt.y));
+                if (x != lx || y != ly) { SetCursorPos(x, y); lx = x; ly = y; }
+            }
+            auto due = now + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(dt_nom));
+            std::this_thread::sleep_until(due);
+        }
+    }
     Profile profile_;
 
 private:
@@ -366,11 +559,12 @@ private:
         return p;
     }
     void run(const std::vector<Point>& path) const {
-        if (relative_) play_relative(path, [](int dx, int dy) {
-            INPUT in{}; in.type = INPUT_MOUSE; in.mi.dx = dx; in.mi.dy = dy;
-            in.mi.dwFlags = MOUSEEVENTF_MOVE; SendInput(1, &in, sizeof(INPUT));
-        });
+        if (relative_) play_relative(path, [](int dx, int dy) { send_rel(dx, dy); });
         else play(path, [](int x, int y) { SetCursorPos(x, y); });
+    }
+    static void send_rel(int dx, int dy) {
+        INPUT in{}; in.type = INPUT_MOUSE; in.mi.dx = dx; in.mi.dy = dy;
+        in.mi.dwFlags = MOUSEEVENTF_MOVE; SendInput(1, &in, sizeof(INPUT));
     }
     static void button(DWORD flag) {
         INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = flag; SendInput(1, &in, sizeof(INPUT));

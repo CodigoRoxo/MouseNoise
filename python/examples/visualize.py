@@ -10,7 +10,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 
-from mousenoise import PROFILES, generate_path  # noqa: E402
+from mousenoise import PROFILES, Tracker, generate_path  # noqa: E402
 
 DOCS = ROOT / "docs"
 INK, RED, BLUE, GRAY = "#111", "#d33", "#2466d1", "#bbb"
@@ -160,5 +160,41 @@ def velocity():
     s.save("velocity.svg")
 
 
+def tracking():
+    s = Svg(1000, 420, "Alvo em movimento: preservação de velocidade + ponto futuro")
+    tr = Tracker((80, 320), "natural", seed=42)
+    dt = 1.0 / tr.profile.sample_rate
+    gx, gy = 540.0, 140.0
+    target_pts = [type("P", (), {"x": gx, "y": gy})()]
+    cursor_pts = [type("P", (), {"x": 80.0, "y": 320.0})()]
+    aim_pts = []
+    for step in range(1, 145):
+        if 22 <= step < 95:
+            gx += 420.0 * dt
+            gy += 210.0 * dt
+        pt = tr.step((gx, gy), dt)
+        cursor_pts.append(pt)
+        target_pts.append(type("P", (), {"x": gx, "y": gy})())
+        if step == 35:
+            ax, ay = tr.predicted_target()
+            aim_pts = (pt, type("P", (), {"x": gx, "y": gy})(), type("P", (), {"x": ax, "y": ay})())
+    s.path(target_pts, RED, 2.0, dash="6 4")
+    s.path(cursor_pts, INK, 2.0)
+    s.path(cursor_pts[::3], INK, 0, dots=1.8)
+    s.dot(80, 320, 6, INK)
+    s.dot(540, 140, 6, RED, ring=True)
+    s.dot(gx, gy, 8, RED, ring=True)
+    if aim_pts:
+        c_pt, g_pt, a_pt = aim_pts
+        s.dot(a_pt.x, a_pt.y, 5, BLUE, ring=True)
+        s.path([c_pt, a_pt], BLUE, 1.2, dash="3 3")
+        s.text(a_pt.x + 10, a_pt.y - 8, "ponto futuro predito", 12, BLUE, True)
+    s.text(80, 348, "início", 13, INK, True, "middle")
+    s.text(540, 122, "alvo inicial (começa a andar em t=0.18s)", 13, RED, True, "middle")
+    s.text(gx, gy + 26, "parada do alvo", 13, RED, True, "middle")
+    s.text(24, 398, "Preto: cursor (preserva velocidade ao redirecionar) · Vermelho: trajetória do alvo · Azul: ponto futuro", 13)
+    s.save("tracking.svg")
+
+
 if __name__ == "__main__":
-    preview(); variety(); profiles(); hook(); overshoot(); velocity()
+    preview(); variety(); profiles(); hook(); overshoot(); velocity(); tracking()

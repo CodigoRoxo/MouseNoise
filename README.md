@@ -27,6 +27,7 @@ Você diz **onde** o mouse tem que chegar e o MouseNoise cuida do **como**: em v
 ![nunca igual](docs/variety.svg)
 ![curvinha no final](docs/hook.svg)
 ![overshoot](docs/overshoot.svg)
+![alvo em movimento](docs/tracking.svg)
 ![perfil de velocidade](docs/velocity.svg)
 
 </details>
@@ -88,6 +89,33 @@ mousenoise::Mouse mouse(mousenoise::profiles::natural(), /*relative=*/true);
 ```
 > Quanto cada delta anda na tela depende do aplicativo (sensibilidade, DPI, aceleração do Windows).
 
+## Alvo em movimento (preservação de velocidade + ponto futuro)
+
+Quando o alvo se mexe enquanto o botão continua pressionado, use `Tracker` (passo a passo) ou `mouse.follow` / `mouse.follow_by`: em vez de parar e recomeçar do zero, o cursor **preserva o vetor velocidade atual** e aponta para o **ponto futuro estimado** da nova posição do alvo.
+
+```python
+from mousenoise import Tracker
+
+tracker = Tracker(start=(100, 300), profile="natural", target_width=24)
+while botao_pressionado():
+    alvo_x, alvo_y = detectar_alvo()
+    pt = tracker.step((alvo_x, alvo_y))          # ou tracker.step_delta(...) / tracker.step_by((dx, dy))
+    mover_cursor(pt.x, pt.y)
+```
+
+Ou direto pela classe `Mouse`:
+```python
+# Coordenadas absolutas na tela (retorne None quando soltar o botão)
+mouse.follow(lambda: detectar_alvo() if botao_pressionado() else None, target_width=24)
+
+# Deslocamento (dx, dy) relativo ao cursor (ex.: centro do FOV + relative=True)
+mouse.follow_by(lambda: detectar_offset_fov() if botao_pressionado() else None, target_width=24)
+```
+```cpp
+mousenoise::Tracker tracker({100, 300}, mousenoise::profiles::natural(), /*seed=*/42);
+auto pt = tracker.step({alvo_x, alvo_y});        // ou tracker.step_delta(...) / tracker.step_by({dx, dy})
+```
+
 ## Só os pontos, para qualquer API
 
 ```python
@@ -117,9 +145,8 @@ Tabela completa em [SPEC.md §2](SPEC.md#2-perfil).
 
 ## Limitações conhecidas
 
-- **Alvo em movimento:** a trajetória é calculada no início. Se o alvo mudar, chame `move_to` de novo.
-- **Bloqueante:** os movimentos esperam terminar; use outra thread se precisar.
-- **`Mouse` em C++ é só Windows**; em outras plataformas use `generate_path` + `play`.
+- **Bloqueante:** `move_to`, `play` e `follow` bloqueiam a thread atual até terminar; use `Tracker.step()` no seu próprio loop ou outra thread se precisar.
+- **`Mouse` em C++ é só Windows**; em outras plataformas use `generate_path`/`Tracker` + `play`.
 
 ## Como funciona
 

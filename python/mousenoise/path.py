@@ -91,6 +91,19 @@ def _segment(a, b, dur, rng: Rng, p: Profile, allow_hook: bool, scale: float, t0
     return out
 
 
+def _validate_profile(p: Profile) -> None:
+    if p.speed <= 0.0:
+        raise ValueError(f"speed deve ser > 0, recebido {p.speed}")
+    if p.sample_rate <= 0.0:
+        raise ValueError(f"sample_rate deve ser > 0, recebido {p.sample_rate}")
+    if p.target_width <= 0.0:
+        raise ValueError(f"target_width deve ser > 0, recebido {p.target_width}")
+    if p.min_duration <= 0.0 or p.max_duration < p.min_duration:
+        raise ValueError("min_duration deve ser > 0 e <= max_duration")
+    if not (0.0 <= p.timing_jitter < 1.0):
+        raise ValueError(f"timing_jitter deve estar em [0, 1), recebido {p.timing_jitter}")
+
+
 def generate_path(
     start: Sequence[float],
     end: Sequence[float],
@@ -115,16 +128,7 @@ def generate_path(
         p = p.with_(target_width=max(1.0, float(target_width)))
     if speed is not None:
         p = p.with_(speed=float(speed))
-    if p.speed <= 0.0:
-        raise ValueError(f"speed deve ser > 0, recebido {p.speed}")
-    if p.sample_rate <= 0.0:
-        raise ValueError(f"sample_rate deve ser > 0, recebido {p.sample_rate}")
-    if p.target_width <= 0.0:
-        raise ValueError(f"target_width deve ser > 0, recebido {p.target_width}")
-    if p.min_duration <= 0.0 or p.max_duration < p.min_duration:
-        raise ValueError("min_duration deve ser > 0 e <= max_duration")
-    if not (0.0 <= p.timing_jitter < 1.0):
-        raise ValueError(f"timing_jitter deve estar em [0, 1), recebido {p.timing_jitter}")
+    _validate_profile(p)
     if seed is None:
         seed = int.from_bytes(os.urandom(8), "little")
     sx, sy = float(start[0]), float(start[1])
@@ -188,3 +192,165 @@ def to_deltas(path: Sequence[Point]) -> list[tuple[int, int, float]]:
             out.append((nx - cx, ny - cy, p.t))
             cx, cy = nx, ny
     return out
+
+
+class Tracker:
+    """Rastreador em malha fechada para alvos em movimento (SPEC.md §3.3).
+
+    Preserva a velocidade instantânea ``(vx, vy)`` quando o alvo muda de posição
+    no meio do trajeto e projeta o ponto futuro do alvo pela velocidade estimada
+    ``(vgx, vgy)``, mantendo arco orgânico, wobble (Perlin 1D), tremor e
+    escalonamento temporal pela Lei de Fitts.
+    """
+
+    def __init__(
+        self,
+        start: Sequence[float] = (0.0, 0.0),
+        profile: "Profile | str | None" = None,
+        seed: Optional[int] = None,
+        *,
+        target_width: Optional[float] = None,
+        speed: Optional[float] = None,
+        lead: float = 1.0,
+    ):
+        p = get_profile(profile)
+        if target_width is not None:
+            p = p.with_(target_width=max(1.0, float(target_width)))
+        if speed is not None:
+            p = p.with_(speed=float(speed))
+        _validate_profile(p)
+        if seed is None:
+            seed = int.from_bytes(os.urandom(8), "little")
+
+        self.profile = p
+        self.lead = float(lead)
+        self.x = float(start[0])
+        self.y = float(start[1])
+        self.vx = 0.0
+        self.vy = 0.0
+        self.gx = self.x
+        self.gy = self.y
+        self.vgx = 0.0
+        self.vgy = 0.0
+        self.t = 0.0
+        self.has_target = False
+        self._rx = lround(self.x)
+        self._ry = lround(self.y)
+
+        rng = Rng(seed)
+        self._n_wob = Noise1D(rng)
+        self._n_tx = Noise1D(rng)
+        self._n_ty = Noise1D(rng)
+        arc_s = rng.sign()
+        arc_m = rng.uniform(0.4, 1.0)
+        self._arc_bias = arc_s * p.arc_strength * arc_m
+        ov_u = rng.uniform(0.4, 1.0)
+        self._zeta = 1.0 - 0.35 * p.overshoot_chance * ov_u
+
+    def _wn(self, dist: float) -> float:
+        p = self.profile
+        tf = p.fitts_a + p.fitts_b * math.log2(dist / p.target_width + 1.0)
+        tf = min(p.max_duration, max(p.min_duration, tf / p.speed))
+        return 5.8 / tf
+
+    def predicted_target(self) -> tuple[float, float]:
+        """Ponto futuro estimado ``(aim_x, aim_y)`` para onde o cursor aponta."""
+        dist = math.hypot(self.gx - self.x, self.gy - self.y)
+        wn = self._wn(dist)
+        lead_t = min(0.35, max(0.0, self.lead * (2.0 * self._zeta / wn)))
+        return (self.gx + self.vgx * lead_t, self.gy + self.vgy * lead_t)
+
+    def step(self, target: Sequence[float], dt: Optional[float] = None) -> Point:
+        """Avança ``dt`` segundos em direção a ``target`` preservando o movimento."""
+        p = self.profile
+        tx, ty = float(target[0]), float(target[1])
+        dt_val = (1.0 / p.sample_rate) if (dt is None or dt <= 0.0) else float(dt)
+
+        if not self.has_target:
+            self.gx, self.gy = tx, ty
+            self.has_target = True
+        else:
+            raw_vx = (tx - self.gx) / dt_val
+            raw_vy = (ty - self.gy) / dt_val
+            raw_spd = math.hypot(raw_vx, raw_vy)
+            max_v = 2500.0 * p.speed
+            if raw_spd > max_v:
+                scale = max_v / raw_spd
+                raw_vx *= scale
+                raw_vy *= scale
+            alpha = dt_val / (0.04 + dt_val)
+            self.vgx += alpha * (raw_vx - self.vgx)
+            self.vgy += alpha * (raw_vy - self.vgy)
+            self.gx, self.gy = tx, ty
+
+        k = max(1, int(math.ceil(dt_val * p.sample_rate - 1e-9)))
+        h = dt_val / k
+        zeta = self._zeta
+
+        for _ in range(k):
+            self.t += h
+            dx = self.gx - self.x
+            dy = self.gy - self.y
+            dist = math.hypot(dx, dy)
+            wn = self._wn(dist)
+            lead_t = min(0.35, max(0.0, self.lead * (2.0 * zeta / wn)))
+            aim_x = self.gx + self.vgx * lead_t
+            aim_y = self.gy + self.vgy * lead_t
+
+            ax = (wn * wn) * (aim_x - self.x) - 2.0 * zeta * wn * self.vx
+            ay = (wn * wn) * (aim_y - self.y) - 2.0 * zeta * wn * self.vy
+
+            spd = math.hypot(self.vx, self.vy)
+            if spd > 1.0:
+                ux, uy = self.vx / spd, self.vy / spd
+            elif dist > 1e-6:
+                ux, uy = dx / dist, dy / dist
+            else:
+                ux, uy = 1.0, 0.0
+            px, py = -uy, ux
+
+            lat_fade = min(1.0, dist / (p.target_width * 3.0))
+            lat = wn * spd * lat_fade * (
+                self._arc_bias + p.wobble * 3.0 * self._n_wob(self.t * p.wobble_frequency)
+            )
+            self.vx += (ax + px * lat) * h
+            self.vy += (ay + py * lat) * h
+            self.x += self.vx * h
+            self.y += self.vy * h
+
+        spd = math.hypot(self.vx, self.vy)
+        dist = math.hypot(self.gx - self.x, self.gy - self.y)
+        v_targ = math.hypot(self.vgx, self.vgy)
+        if dist < 0.5 and spd < 5.0 and v_targ < 5.0:
+            self.x, self.y = self.gx, self.gy
+            self.vx, self.vy = 0.0, 0.0
+            return Point(self.gx, self.gy, self.t)
+
+        act = min(1.0, spd / 80.0)
+        tf_trem = p.tremor_px * act
+        return Point(
+            self.x + tf_trem * self._n_tx(self.t * 12.0),
+            self.y + tf_trem * self._n_ty(self.t * 12.0),
+            self.t,
+        )
+
+    def step_delta(self, target: Sequence[float], dt: Optional[float] = None) -> tuple[int, int, float]:
+        """Avança ``dt`` segundos e retorna o delta inteiro ``(dx, dy, t)`` acumulando sub-pixels."""
+        pt = self.step(target, dt)
+        nx, ny = lround(pt.x), lround(pt.y)
+        dx, dy = nx - self._rx, ny - self._ry
+        self._rx, self._ry = nx, ny
+        return (dx, dy, pt.t)
+
+    def step_by(self, offset: Sequence[float], dt: Optional[float] = None) -> tuple[int, int, float]:
+        """Avança ``dt`` segundos usando o deslocamento ``(ox, oy)`` do alvo relativo ao cursor."""
+        return self.step_delta((self.x + float(offset[0]), self.y + float(offset[1])), dt)
+
+    def settled(self, tol_px: float = 1.0, tol_vel: float = 15.0) -> bool:
+        """Retorna ``True`` quando o cursor alcançou o alvo e ambos estabilizaram."""
+        return (
+            self.has_target
+            and math.hypot(self.gx - self.x, self.gy - self.y) <= tol_px
+            and math.hypot(self.vx, self.vy) <= tol_vel
+            and math.hypot(self.vgx, self.vgy) <= tol_vel
+        )

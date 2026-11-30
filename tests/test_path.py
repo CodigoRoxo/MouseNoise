@@ -122,3 +122,73 @@ def test_invalid_profile_and_params():
         generate_path((0, 0), (100, 0), PROFILES["natural"].with_(sample_rate=-10.0))
     with pytest.raises(ValueError):
         generate_path((0, 0), (100, 0), PROFILES["natural"].with_(timing_jitter=1.0))
+
+
+def test_tracker_preserves_momentum_and_predicts_future_point():
+    from mousenoise import Tracker
+    tr = Tracker((100, 300), "natural", seed=42)
+    dt = 1.0 / tr.profile.sample_rate
+    gx, gy = 900.0, 250.0
+    for _ in range(24):
+        tr.step((gx, gy), dt)
+    vx_before, vy_before = tr.vx, tr.vy
+    assert vx_before > 1000.0
+
+    # Alvo passa a se mover: velocidade não cai para zero e o ponto futuro avança à frente do alvo
+    for _ in range(30):
+        gx += 400.0 * dt
+        gy += 250.0 * dt
+        tr.step((gx, gy), dt)
+    assert tr.vx > 500.0
+    aim_x, aim_y = tr.predicted_target()
+    assert aim_x > gx and aim_y > gy
+
+    # Alvo para: tracker converge e estabiliza exatamente no ponto final
+    for _ in range(120):
+        pt = tr.step((gx, gy), dt)
+    assert tr.settled()
+    assert (pt.x, pt.y) == (gx, gy)
+
+
+def test_tracker_step_by_decouples_cursor_motion():
+    from mousenoise import Tracker
+    tr = Tracker((0, 0), "fast", seed=7)
+    dt = 1.0 / tr.profile.sample_rate
+    target_world = [300.0, -150.0]
+    total_dx, total_dy = 0, 0
+    for step in range(160):
+        if 20 <= step < 70:
+            target_world[0] += 200.0 * dt
+            target_world[1] -= 100.0 * dt
+        offset = (target_world[0] - tr.x, target_world[1] - tr.y)
+        dx, dy, _ = tr.step_by(offset, dt)
+        total_dx += dx
+        total_dy += dy
+    assert tr.settled()
+    assert (total_dx, total_dy) == (round(target_world[0]), round(target_world[1]))
+
+
+def test_mouse_follow_and_follow_by():
+    moves = []
+    m = Mouse(CallbackBackend(move=lambda x, y: moves.append((x, y)), position=lambda: (0, 0)),
+              profile="fast", seed=1)
+    steps = iter([(200, 100)] * 25 + [(260, 140)] * 35 + [None])
+    m.follow(lambda: next(steps))
+    assert len(moves) > 5
+
+    deltas = []
+    m_rel = Mouse(CallbackBackend(move=lambda x, y: None, move_relative=lambda dx, dy: deltas.append((dx, dy))),
+                  profile="fast", seed=1, relative=True)
+    rem = [120.0, -60.0]
+    count = [0]
+
+    def offset_fn():
+        if count[0] >= 40:
+            return None
+        count[0] += 1
+        ox = rem[0] - sum(d[0] for d in deltas)
+        oy = rem[1] - sum(d[1] for d in deltas)
+        return (ox, oy)
+
+    m_rel.follow_by(offset_fn)
+    assert len(deltas) > 5

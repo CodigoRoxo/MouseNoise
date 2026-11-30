@@ -141,6 +141,52 @@ se n ≠ c: emite (n - c, t); c = n
 Arredondamento: metade se afasta do zero (`std::lround`) — **não** use o
 `round()` do Python, que arredonda metade para o par.
 
+### 3.3 Tracker(start, profile, seed, lead=1.0) — alvo em movimento (malha fechada)
+Preserva o vetor velocidade `(vx, vy)` quando o alvo se move e projeta o ponto
+futuro `(aim_x, aim_y)` pela velocidade estimada `(vgx, vgy)` do alvo:
+```
+construtor(start, p, seed, lead=1.0):
+  x, y = start;  vx = vy = 0;  gx, gy = start;  vgx = vgy = 0;  t = 0
+  has_target = falso;  rx, ry = lround(x), lround(y)
+  rng = Rng(seed)
+  n_wob = Noise1D(rng);  n_tx = Noise1D(rng);  n_ty = Noise1D(rng)   # nesta ordem
+  arc_s = rng.sign();  arc_m = rng.uniform(0.4, 1.0)
+  arc_bias = arc_s · arc_strength · arc_m
+  ov_u = rng.uniform(0.4, 1.0)
+  zeta = 1 - 0.35 · overshoot_chance · ov_u
+
+wn(D) = 5.8 / clamp((a + b·log2(D/W + 1)) / speed, min_duration, max_duration)
+
+step(target, dt = 1/rate):
+  se não has_target: gx, gy = target; has_target = verdadeiro
+  senão:
+    raw_v = (target - (gx, gy)) / dt, limitado em módulo a 2500·speed
+    alpha = dt / (0.04 + dt)
+    vg += alpha · (raw_v - vg);  gx, gy = target
+  k = max(1, ceil(dt · rate - 1e-9));  h = dt / k
+  repete k vezes:
+    t += h;  d = g - (x, y);  D = |d|;  w = wn(D)
+    lead_t = clamp(lead · (2·zeta / w), 0, 0.35)
+    aim = g + vg · lead_t
+    acc = w² · (aim - (x, y)) - 2·zeta·w · v
+    spd = |v|;  u = v/spd (se spd > 1) senão d/D (se D > 1e-6) senão (1, 0)
+    perp = (-u.y, u.x)
+    lat_fade = min(1, D / (3·W))
+    lat = w · spd · lat_fade · (arc_bias + wobble · 3 · n_wob(t · wobble_frequency))
+    v += (acc + perp · lat) · h;  (x, y) += v · h
+  se |g - (x,y)| < 0.5 E |v| < 5 E |vg| < 5:
+    (x, y) = g;  v = (0, 0);  retorna (g, t)
+  act = min(1, |v| / 80)
+  retorna ((x, y) + tremor_px · act · (n_tx(12t), n_ty(12t)), t)
+
+step_delta(target, dt):
+  pt = step(target, dt);  nx, ny = lround(pt.x), lround(pt.y)
+  emite (nx - rx, ny - ry, pt.t);  rx, ry = nx, ny
+
+step_by(offset, dt):
+  retorna step_delta((x + offset.x, y + offset.y), dt)
+```
+
 ## 4. Por que cada etapa existe
 - **Lei de Fitts** — movimentos longos/alvos pequenos demoram mais, como em humanos.
 - **Minimum-jerk + time-warp** — perfil de velocidade em sino, assimétrico: acelera rápido, freia devagar.

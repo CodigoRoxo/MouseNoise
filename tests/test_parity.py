@@ -57,3 +57,33 @@ def test_speed_width_and_deltas_match_cpp(prof, seed, width, speed):
     d_cpp = _cpp(prof, seed, -37.5, 12.5, 845.5, -300.5, width, speed, "d")
     d_py = to_deltas(py)
     assert [(int(a), int(b)) for a, b, _ in d_cpp] == [(a, b) for a, b, _ in d_py]
+
+
+@pytest.mark.skipif(EXE is None, reason="compile cpp/tools/dump_path.cpp primeiro")
+@pytest.mark.parametrize("prof,seed,width,speed", TUNED)
+def test_tracker_matches_cpp(prof, seed, width, speed):
+    from mousenoise import Tracker
+    tr = Tracker((-37.5, 12.5), prof, seed, target_width=width, speed=speed)
+    dt = 1.0 / tr.profile.sample_rate
+    gx, gy = 845.5, -300.5
+    py_pts = []
+    for step in range(1, 141):
+        if 25 <= step < 100:
+            gx += 400.0 * dt
+            gy += 250.0 * dt
+        py_pts.append(tr.step((gx, gy), dt))
+    cpp_pts = _cpp(prof, seed, -37.5, 12.5, 845.5, -300.5, width, speed, "t")
+    assert len(cpp_pts) == len(py_pts)
+    for (cx, cy, ct), p in zip(cpp_pts, py_pts):
+        assert abs(cx - p.x) < 1e-6 and abs(cy - p.y) < 1e-6 and abs(ct - p.t) < 1e-9
+
+    tr_d = Tracker((-37.5, 12.5), prof, seed, target_width=width, speed=speed)
+    gx, gy = 845.5, -300.5
+    py_deltas = []
+    for step in range(1, 141):
+        if 25 <= step < 100:
+            gx += 400.0 * dt
+            gy += 250.0 * dt
+        py_deltas.append(tr_d.step_delta((gx, gy), dt))
+    cpp_deltas = _cpp(prof, seed, -37.5, 12.5, 845.5, -300.5, width, speed, "td")
+    assert [(int(a), int(b)) for a, b, _ in cpp_deltas] == [(a, b) for a, b, _ in py_deltas]
