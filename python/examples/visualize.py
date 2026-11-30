@@ -198,7 +198,7 @@ def tracking():
 
 def rcs():
     s = Svg(1000, 560, "MouseNoise — Só RCS (arraste pra baixo) e Move + RCS combinados")
-    s.text(24, 66, "1) Só RCS (arraste contínuo para baixo — zoom 4× na oscilação horizontal)", 15, INK, True)
+    s.text(24, 66, "1) Só RCS — arraste pra baixo (zoom 4× horizontal)", 14, INK, True)
 
     # Coluna esquerda: 4 exemplos de Só RCS (vertical com zoom horizontal 4x para ver a ondulação orgânica)
     for i, x_col in enumerate([85, 195, 305, 415]):
@@ -216,13 +216,13 @@ def rcs():
             s.path(pts[::4], col, 0, dots=1.4)
 
     s.raw('<line x1="490" y1="52" x2="490" y2="515" stroke="#eee" stroke-width="2"/>')
-    s.text(520, 66, "2) Move até o alvo + RCS ao mesmo tempo", 15, INK, True)
+    s.text(520, 66, "2) Move até o alvo + RCS ao mesmo tempo", 14, INK, True)
 
     # Coluna direita: 3 exemplos de Move pro alvo + RCS puxando pra baixo simultaneamente
     combos = [
         ((530, 120), (880, 105), (0.0, 120.0)),
         ((940, 270), (560, 250), (0.0, 135.0)),
-        ((530, 410), (910, 380), (25.0, 145.0)),
+        ((530, 410), (875, 380), (15.0, 145.0)),
     ]
     for i, (start, target, drift) in enumerate(combos):
         # Linha tracejada robótica (puxo reto pro alvo + descida do drift)
