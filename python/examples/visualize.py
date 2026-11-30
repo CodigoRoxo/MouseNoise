@@ -59,7 +59,7 @@ def zoom(cx, cy, k, ox, oy):
 def preview():
     s = Svg(1000, 600, "MouseNoise — trajetórias humanizadas")
     moves = [((80, 90), (480, 90)), ((560, 190), (920, 110)), ((480, 240), (90, 240)),
-             ((80, 350), (930, 290)), ((540, 470), (930, 340)), ((470, 490), (90, 490))]
+             ((80, 350), (930, 290)), ((540, 450), (930, 330)), ((470, 465), (90, 465))]
     for i, (a, b) in enumerate(moves):
         s.path(generate_path(a, b, "robotic", i), GRAY, 1, dash="4 4")
         for k, (prof, col) in enumerate([("natural", INK), ("fast", RED)]):
