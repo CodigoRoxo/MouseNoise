@@ -115,6 +115,16 @@ def generate_path(
         p = p.with_(target_width=max(1.0, float(target_width)))
     if speed is not None:
         p = p.with_(speed=float(speed))
+    if p.speed <= 0.0:
+        raise ValueError(f"speed deve ser > 0, recebido {p.speed}")
+    if p.sample_rate <= 0.0:
+        raise ValueError(f"sample_rate deve ser > 0, recebido {p.sample_rate}")
+    if p.target_width <= 0.0:
+        raise ValueError(f"target_width deve ser > 0, recebido {p.target_width}")
+    if p.min_duration <= 0.0 or p.max_duration < p.min_duration:
+        raise ValueError("min_duration deve ser > 0 e <= max_duration")
+    if not (0.0 <= p.timing_jitter < 1.0):
+        raise ValueError(f"timing_jitter deve estar em [0, 1), recebido {p.timing_jitter}")
     if seed is None:
         seed = int.from_bytes(os.urandom(8), "little")
     sx, sy = float(start[0]), float(start[1])
@@ -155,7 +165,10 @@ def generate_path(
 
 def lround(v: float) -> int:
     """Arredonda metade para longe do zero (igual a std::lround), não "para o par"."""
-    return int(math.floor(v + 0.5)) if v >= 0 else -int(math.floor(-v + 0.5))
+    frac, whole = math.modf(v)
+    if v >= 0.0:
+        return int(whole) + (1 if frac >= 0.5 else 0)
+    return int(whole) - (1 if frac <= -0.5 else 0)
 
 
 def to_deltas(path: Sequence[Point]) -> list[tuple[int, int, float]]:

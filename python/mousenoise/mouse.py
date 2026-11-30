@@ -7,7 +7,7 @@ import time
 from typing import Callable, Optional, Protocol, Sequence
 
 from .path import Point, generate_path, lround, to_deltas
-from .profile import Profile
+from .profile import Profile, get_profile
 
 
 class Backend(Protocol):
@@ -32,12 +32,21 @@ class Win32Backend:
             self._u.SetProcessDPIAware()
         except Exception:
             pass
-        self._pt = wintypes.POINT()
+        self._u.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        self._u.GetCursorPos.restype = wintypes.BOOL
+        self._u.SetCursorPos.argtypes = [ctypes.c_int, ctypes.c_int]
+        self._u.SetCursorPos.restype = wintypes.BOOL
+        self._u.mouse_event.argtypes = [
+            wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, wintypes.DWORD, ctypes.c_size_t
+        ]
+        self._u.mouse_event.restype = None
+        self._wintypes = wintypes
         self._ct = ctypes
 
     def position(self):
-        self._u.GetCursorPos(self._ct.byref(self._pt))
-        return self._pt.x, self._pt.y
+        pt = self._wintypes.POINT()
+        self._u.GetCursorPos(self._ct.byref(pt))
+        return pt.x, pt.y
 
     def move(self, x, y):
         self._u.SetCursorPos(int(x), int(y))
@@ -125,6 +134,7 @@ class CallbackBackend:
     def move_relative(self, dx, dy):
         if self._move_rel is None:
             raise NotImplementedError("passe move_relative= para usar o modo relativo")
+        self._last = (self._last[0] + dx, self._last[1] + dy)
         self._move_rel(dx, dy)
 
     def press(self, button="left"):
@@ -194,13 +204,19 @@ class Mouse:
     def _next_seed(self) -> Optional[int]:
         if self._seed is None:
             return None
+        s = self._seed
         self._seed = (self._seed + 1) & 0xFFFFFFFFFFFFFFFF
-        return self._seed
+        return s
+
+    def _eff_speed(self, speed: Optional[float]) -> Optional[float]:
+        if speed is None:
+            return None
+        return get_profile(self.profile).speed * float(speed)
 
     def path_to(self, x: float, y: float, target_width: Optional[float] = None,
                 speed: Optional[float] = None) -> list[Point]:
         return generate_path(self.backend.position(), (x, y), self.profile, self._next_seed(),
-                             target_width=target_width, speed=speed)
+                             target_width=target_width, speed=self._eff_speed(speed))
 
     def _run(self, path: Sequence[Point]) -> None:
         (play_relative if self.relative else play)(path, self.backend)
@@ -214,7 +230,7 @@ class Mouse:
                 speed: Optional[float] = None) -> None:
         """Movimento relativo de (dx, dy) — ex.: alvo achado a partir do centro do FOV."""
         path = generate_path((0, 0), (dx, dy), self.profile, self._next_seed(),
-                             target_width=target_width, speed=speed)
+                             target_width=target_width, speed=self._eff_speed(speed))
         if self.relative:
             play_relative(path, self.backend)
         else:

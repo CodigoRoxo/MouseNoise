@@ -84,3 +84,41 @@ def test_move_by_relative_mode():
               profile="fast", seed=3, relative=True)
     m.move_by(120, -40, target_width=10, speed=3)
     assert (sum(d[0] for d in deltas), sum(d[1] for d in deltas)) == (120, -40)
+
+
+def test_lround_half_edge_cases():
+    from mousenoise.path import lround
+    assert lround(0.5) == 1
+    assert lround(-0.5) == -1
+    assert lround(math.nextafter(0.5, 0.0)) == 0
+    assert lround(-math.nextafter(0.5, 0.0)) == 0
+
+
+def test_mouse_seed_starts_at_given_value_and_multiplies_speed():
+    m = Mouse(CallbackBackend(move=lambda x, y: None, position=lambda: (0, 0)),
+              profile=PROFILES["natural"].with_(speed=2.0), seed=42)
+    p = m.path_to(800, 0, speed=0.5)
+    expected = generate_path((0, 0), (800, 0), "natural", seed=42, speed=1.0)
+    assert p == expected
+
+
+def test_callback_backend_relative_updates_last_and_requires_fn():
+    cb = CallbackBackend(move=lambda x, y: None)
+    with pytest.raises(NotImplementedError):
+        cb.move_relative(1, 2)
+
+    cb2 = CallbackBackend(move=lambda x, y: None, move_relative=lambda dx, dy: None)
+    cb2.move_relative(10, -5)
+    assert cb2.position() == (10, -5)
+
+
+def test_invalid_profile_and_params():
+    from mousenoise import get_profile
+    with pytest.raises(ValueError):
+        get_profile("inexistente")
+    with pytest.raises(ValueError):
+        generate_path((0, 0), (100, 0), PROFILES["natural"].with_(speed=0.0))
+    with pytest.raises(ValueError):
+        generate_path((0, 0), (100, 0), PROFILES["natural"].with_(sample_rate=-10.0))
+    with pytest.raises(ValueError):
+        generate_path((0, 0), (100, 0), PROFILES["natural"].with_(timing_jitter=1.0))

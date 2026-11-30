@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <functional>
 #include <random>
+#include <stdexcept>
 #include <thread>
 #include <vector>
 
@@ -150,17 +151,17 @@ inline std::vector<Point> segment(Vec2 a, Vec2 b, double dur, Rng& rng, const Pr
     double c2x = a.x + dx * k2 + px * off2, c2y = a.y + dy * k2 + py * off2;
 
     Noise1D n_wob(rng), n_tx(rng), n_ty(rng);
-    double wob = std::min(p.wobble * dist, p.wobble_max_px) * scale;
+    double wob = (std::min)(p.wobble * dist, p.wobble_max_px) * scale;
 
     double hook = 0.0;
     if (allow_hook && rng.chance(p.hook_chance)) {
         // Duas chamadas separadas: em C++ a ordem dos operandos de `*` não é definida.
         double hs = rng.sign();
         double hm = rng.uniform(p.hook_min_px, p.hook_max_px);
-        hook = hs * hm * std::min(1.0, dist / 150.0);
+        hook = hs * hm * (std::min)(1.0, dist / 150.0);
     }
 
-    int n = std::max(2, static_cast<int>(std::ceil(dur * p.sample_rate)));
+    int n = (std::max)(2, static_cast<int>(std::ceil(dur * p.sample_rate)));
     double dt = 1.0 / p.sample_rate;
     std::vector<double> ts{0.0};
     double acc = 0.0;
@@ -171,7 +172,7 @@ inline std::vector<Point> segment(Vec2 a, Vec2 b, double dur, Rng& rng, const Pr
     double k = dur / acc;
     for (double& t : ts) t *= k;
 
-    double peak = std::min(0.95, std::max(0.05, p.peak_velocity_at));
+    double peak = (std::min)(0.95, (std::max)(0.05, p.peak_velocity_at));
     double expo = std::log(0.5) / std::log(peak);
     double hf = p.hook_fraction;
 
@@ -204,6 +205,15 @@ inline uint64_t random_seed() {
 }
 
 inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, uint64_t seed) {
+    if (p.speed <= 0.0) throw std::invalid_argument("speed deve ser > 0");
+    if (p.sample_rate <= 0.0) throw std::invalid_argument("sample_rate deve ser > 0");
+    if (p.target_width <= 0.0) throw std::invalid_argument("target_width deve ser > 0");
+    if (p.min_duration <= 0.0 || p.max_duration < p.min_duration) {
+        throw std::invalid_argument("min_duration deve ser > 0 e <= max_duration");
+    }
+    if (p.timing_jitter < 0.0 || p.timing_jitter >= 1.0) {
+        throw std::invalid_argument("timing_jitter deve estar em [0, 1)");
+    }
     double dx = end.x - start.x, dy = end.y - start.y;
     double dist = std::hypot(dx, dy);
     if (dist < 0.5) return {{end.x, end.y, 0.0}};
@@ -213,7 +223,7 @@ inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, 
     double duration = p.fitts_a + p.fitts_b * std::log2(dist / p.target_width + 1.0);
     duration *= 1.0 + rng.uniform(-p.duration_jitter, p.duration_jitter);
     duration /= p.speed;
-    duration = std::min(p.max_duration, std::max(p.min_duration, duration));
+    duration = (std::min)(p.max_duration, (std::max)(p.min_duration, duration));
 
     std::vector<Point> pts;
     if (dist >= p.overshoot_min_distance && rng.chance(p.overshoot_chance)) {
@@ -247,7 +257,7 @@ inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p =
 // Atalho: sobrescreve o tamanho do alvo (px) e a velocidade sem montar um Profile.
 inline std::vector<Point> generate_path(Vec2 start, Vec2 end, Profile p, uint64_t seed,
                                         double target_width, double speed = 1.0) {
-    p.target_width = std::max(1.0, target_width);
+    p.target_width = (std::max)(1.0, target_width);
     p.speed = speed;
     return generate_path(start, end, p, seed);
 }
@@ -351,7 +361,7 @@ private:
     bool relative_;
     Profile tuned(double w, double speed) const {
         Profile p = profile_;
-        if (w > 0) p.target_width = std::max(1.0, w);
+        if (w > 0) p.target_width = (std::max)(1.0, w);
         p.speed = speed * profile_.speed;
         return p;
     }

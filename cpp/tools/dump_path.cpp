@@ -22,7 +22,7 @@ int main(int argc, char** argv) {
                                   : profiles::natural();
     if (argc >= 9) {
         double w = std::atof(argv[7]);
-        if (w > 0) p.target_width = w;
+        if (w > 0) p.target_width = (std::max)(1.0, w);
         p.speed = std::atof(argv[8]);
     }
     uint64_t seed = std::strtoull(argv[2], nullptr, 10);

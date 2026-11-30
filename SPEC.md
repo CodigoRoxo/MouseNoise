@@ -65,6 +65,10 @@ Campos e padrões (perfil `natural`) — idênticos em todas as linguagens:
 
 Presets: `natural`, `precise`, `fast`, `lazy`, `robotic` (ver implementações).
 
+Invariantes obrigatórios em `generate_path`: `speed > 0`, `sample_rate > 0`,
+`target_width > 0`, `min_duration > 0`, `max_duration >= min_duration` e
+`0 <= timing_jitter < 1`.
+
 ## 3. generate_path(start, end, profile, seed)
 
 ```
