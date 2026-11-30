@@ -141,19 +141,21 @@ se n ≠ c: emite (n - c, t); c = n
 Arredondamento: metade se afasta do zero (`std::lround`) — **não** use o
 `round()` do Python, que arredonda metade para o par.
 
-### 3.3 Tracker(start, profile, seed, lead=1.0) — alvo em movimento (malha fechada)
+### 3.3 Tracker(start, profile, seed, lead=1.0, initial_velocity=(0,0)) — alvo em movimento (malha fechada)
 Preserva o vetor velocidade `(vx, vy)` quando o alvo se move e projeta o ponto
 futuro `(aim_x, aim_y)` pela velocidade estimada `(vgx, vgy)` do alvo:
 ```
-construtor(start, p, seed, lead=1.0):
-  x, y = start;  vx = vy = 0;  gx, gy = start;  vgx = vgy = 0;  t = 0
+construtor(start, p, seed, lead=1.0, initial_velocity=(0, 0)):
+  x, y = start;  vx, vy = initial_velocity;  gx, gy = start;  vgx = vgy = 0;  t = 0
   has_target = falso;  rx, ry = lround(x), lround(y)
   rng = Rng(seed)
   n_wob = Noise1D(rng);  n_tx = Noise1D(rng);  n_ty = Noise1D(rng)   # nesta ordem
   arc_s = rng.sign();  arc_m = rng.uniform(0.4, 1.0)
   arc_bias = arc_s · arc_strength · arc_m
   ov_u = rng.uniform(0.4, 1.0)
-  zeta = 1 - 0.35 · overshoot_chance · ov_u
+  zeta = 1 - 0.75 · overshoot_chance · ov_u
+  hook_s = rng.sign();  hook_m = rng.uniform(hook_min_px, hook_max_px) · hook_chance
+  hook_px = hook_s · hook_m
 
 wn(D) = 5.8 / clamp((a + b·log2(D/W + 1)) / speed, min_duration, max_duration)
 
@@ -167,13 +169,15 @@ step(target, dt = 1/rate):
   repete k vezes:
     t += h;  d = g - (x, y);  D = |d|;  w = wn(D)
     lead_t = clamp(lead · (2·zeta / w), 0, 0.35)
-    aim = g + vg · lead_t
-    acc = w² · (aim - (x, y)) - 2·zeta·w · v
     spd = |v|;  u = v/spd (se spd > 1) senão d/D (se D > 1e-6) senão (1, 0)
     perp = (-u.y, u.x)
-    lat_fade = min(1, D / (3·W))
-    lat = w · spd · lat_fade · (arc_bias + wobble · 3 · n_wob(t · wobble_frequency))
-    v += (acc + perp · lat) · h;  (x, y) += v · h
+    q = min(1, D / (3·W));  hook_off = hook_px · 4q(1 - q)
+    aim = g + vg · lead_t + perp · hook_off
+    w_damp = w · (1 - 0.50 · overshoot_chance · (1 - q))
+    acc = w² · (aim - (x, y)) - 2·zeta·w_damp · v
+    lat = w · spd · q · (arc_bias + wobble · 3 · n_wob(t · wobble_frequency))
+    lon = w · spd · q · (wobble · 1.5 · n_tx(t · wobble_frequency + 17))
+    v += (acc + perp · lat + u · lon) · h;  (x, y) += v · h
   se |g - (x,y)| < 0.5 E |v| < 5 E |vg| < 5:
     (x, y) = g;  v = (0, 0);  retorna (g, t)
   act = min(1, |v| / 80)

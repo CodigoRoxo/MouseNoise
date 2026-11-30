@@ -192,3 +192,13 @@ def test_mouse_follow_and_follow_by():
 
     m_rel.follow_by(offset_fn)
     assert len(deltas) > 5
+
+
+def test_tracker_initial_velocity_continuity():
+    from mousenoise import Tracker
+    tr_rest = Tracker((0, 0), "natural", seed=10, initial_velocity=(0.0, 0.0))
+    tr_moving = Tracker((0, 0), "natural", seed=10, initial_velocity=(1200.0, -300.0))
+    p_rest = tr_rest.step((400, 0), 0.008)
+    p_moving = tr_moving.step((400, 0), 0.008)
+    assert p_moving.x > p_rest.x + 5.0
+    assert p_moving.y < p_rest.y

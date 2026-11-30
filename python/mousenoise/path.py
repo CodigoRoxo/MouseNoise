@@ -212,6 +212,7 @@ class Tracker:
         target_width: Optional[float] = None,
         speed: Optional[float] = None,
         lead: float = 1.0,
+        initial_velocity: Sequence[float] = (0.0, 0.0),
     ):
         p = get_profile(profile)
         if target_width is not None:
@@ -226,8 +227,8 @@ class Tracker:
         self.lead = float(lead)
         self.x = float(start[0])
         self.y = float(start[1])
-        self.vx = 0.0
-        self.vy = 0.0
+        self.vx = float(initial_velocity[0])
+        self.vy = float(initial_velocity[1])
         self.gx = self.x
         self.gy = self.y
         self.vgx = 0.0
@@ -245,7 +246,10 @@ class Tracker:
         arc_m = rng.uniform(0.4, 1.0)
         self._arc_bias = arc_s * p.arc_strength * arc_m
         ov_u = rng.uniform(0.4, 1.0)
-        self._zeta = 1.0 - 0.35 * p.overshoot_chance * ov_u
+        self._zeta = 1.0 - 0.75 * p.overshoot_chance * ov_u
+        hook_s = rng.sign()
+        hook_m = rng.uniform(p.hook_min_px, p.hook_max_px) * p.hook_chance
+        self._hook_px = hook_s * hook_m
 
     def _wn(self, dist: float) -> float:
         p = self.profile
@@ -294,11 +298,6 @@ class Tracker:
             dist = math.hypot(dx, dy)
             wn = self._wn(dist)
             lead_t = min(0.35, max(0.0, self.lead * (2.0 * zeta / wn)))
-            aim_x = self.gx + self.vgx * lead_t
-            aim_y = self.gy + self.vgy * lead_t
-
-            ax = (wn * wn) * (aim_x - self.x) - 2.0 * zeta * wn * self.vx
-            ay = (wn * wn) * (aim_y - self.y) - 2.0 * zeta * wn * self.vy
 
             spd = math.hypot(self.vx, self.vy)
             if spd > 1.0:
@@ -309,12 +308,22 @@ class Tracker:
                 ux, uy = 1.0, 0.0
             px, py = -uy, ux
 
-            lat_fade = min(1.0, dist / (p.target_width * 3.0))
-            lat = wn * spd * lat_fade * (
-                self._arc_bias + p.wobble * 3.0 * self._n_wob(self.t * p.wobble_frequency)
+            q = min(1.0, dist / (p.target_width * 3.0))
+            hook_off = self._hook_px * 4.0 * q * (1.0 - q)
+            aim_x = self.gx + self.vgx * lead_t + px * hook_off
+            aim_y = self.gy + self.vgy * lead_t + py * hook_off
+
+            wn_damp = wn * (1.0 - 0.50 * p.overshoot_chance * (1.0 - q))
+            ax = (wn * wn) * (aim_x - self.x) - 2.0 * zeta * wn_damp * self.vx
+            ay = (wn * wn) * (aim_y - self.y) - 2.0 * zeta * wn_damp * self.vy
+
+            wf = p.wobble_frequency
+            lat = wn * spd * q * (
+                self._arc_bias + p.wobble * 3.0 * self._n_wob(self.t * wf)
             )
-            self.vx += (ax + px * lat) * h
-            self.vy += (ay + py * lat) * h
+            lon = wn * spd * q * (p.wobble * 1.5 * self._n_tx(self.t * wf + 17.0))
+            self.vx += (ax + px * lat + ux * lon) * h
+            self.vy += (ay + py * lat + uy * lon) * h
             self.x += self.vx * h
             self.y += self.vy * h
 

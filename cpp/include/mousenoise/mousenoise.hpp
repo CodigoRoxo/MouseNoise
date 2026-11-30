@@ -1,7 +1,7 @@
 // MouseNoise — movimento de mouse humanizado (C++17, header-only).
 // Implementa SPEC.md. Mesma seed => mesma trajetória que a versão Python.
 //
-//   #include <mousenoise/mousenoise.hpp>
+//   #include "mousenoise.hpp"
 //   auto path = mousenoise::generate_path({100, 300}, {900, 250}, mousenoise::profiles::natural(), 42);
 //   for (auto& p : path) { /* espere até p.t e mova para (p.x, p.y) */ }
 //
@@ -288,8 +288,10 @@ inline std::vector<Delta> to_deltas(const std::vector<Point>& path) {
 // ---------------------------------------------------------------- Tracker (SPEC §3.3)
 class Tracker {
 public:
-    Tracker(Vec2 start, Profile p, uint64_t seed, double lead = 1.0)
-        : profile(p), lead(lead), x(start.x), y(start.y), gx(start.x), gy(start.y),
+    Tracker(Vec2 start, Profile p, uint64_t seed, double lead = 1.0, Vec2 initial_velocity = {0.0, 0.0})
+        : profile(p), lead(lead), x(start.x), y(start.y),
+          vx(initial_velocity.x), vy(initial_velocity.y),
+          gx(start.x), gy(start.y),
           rx_(std::lround(start.x)), ry_(std::lround(start.y)),
           rng_(seed), n_wob_(rng_), n_tx_(rng_), n_ty_(rng_) {
         validate_profile(profile);
@@ -297,11 +299,14 @@ public:
         double arc_m = rng_.uniform(0.4, 1.0);
         arc_bias_ = arc_s * profile.arc_strength * arc_m;
         double ov_u = rng_.uniform(0.4, 1.0);
-        zeta_ = 1.0 - 0.35 * profile.overshoot_chance * ov_u;
+        zeta_ = 1.0 - 0.75 * profile.overshoot_chance * ov_u;
+        double hook_s = rng_.sign();
+        double hook_m = rng_.uniform(profile.hook_min_px, profile.hook_max_px) * profile.hook_chance;
+        hook_px_ = hook_s * hook_m;
     }
 
-    Tracker(Vec2 start = {0.0, 0.0}, Profile p = {}, double lead = 1.0)
-        : Tracker(start, p, random_seed(), lead) {}
+    Tracker(Vec2 start = {0.0, 0.0}, Profile p = {}, double lead = 1.0, Vec2 initial_velocity = {0.0, 0.0})
+        : Tracker(start, p, random_seed(), lead, initial_velocity) {}
 
     Vec2 predicted_target() const {
         double dist = std::hypot(gx - x, gy - y);
@@ -339,10 +344,6 @@ public:
             double dist = std::hypot(dx, dy);
             double w = wn(dist);
             double lead_t = (std::min)(0.35, (std::max)(0.0, lead * (2.0 * zeta_ / w)));
-            double aim_x = gx + vgx * lead_t, aim_y = gy + vgy * lead_t;
-
-            double ax = (w * w) * (aim_x - x) - 2.0 * zeta_ * w * vx;
-            double ay = (w * w) * (aim_y - y) - 2.0 * zeta_ * w * vy;
 
             double spd = std::hypot(vx, vy);
             double ux = 1.0, uy = 0.0;
@@ -350,12 +351,22 @@ public:
             else if (dist > 1e-6) { ux = dx / dist; uy = dy / dist; }
             double px = -uy, py = ux;
 
-            double lat_fade = (std::min)(1.0, dist / (profile.target_width * 3.0));
-            double lat = w * spd * lat_fade * (
-                arc_bias_ + profile.wobble * 3.0 * n_wob_(t * profile.wobble_frequency)
+            double q = (std::min)(1.0, dist / (profile.target_width * 3.0));
+            double hook_off = hook_px_ * 4.0 * q * (1.0 - q);
+            double aim_x = gx + vgx * lead_t + px * hook_off;
+            double aim_y = gy + vgy * lead_t + py * hook_off;
+
+            double wn_damp = w * (1.0 - 0.50 * profile.overshoot_chance * (1.0 - q));
+            double ax = (w * w) * (aim_x - x) - 2.0 * zeta_ * wn_damp * vx;
+            double ay = (w * w) * (aim_y - y) - 2.0 * zeta_ * wn_damp * vy;
+
+            double wf = profile.wobble_frequency;
+            double lat = w * spd * q * (
+                arc_bias_ + profile.wobble * 3.0 * n_wob_(t * wf)
             );
-            vx += (ax + px * lat) * h;
-            vy += (ay + py * lat) * h;
+            double lon = w * spd * q * (profile.wobble * 1.5 * n_tx_(t * wf + 17.0));
+            vx += (ax + px * lat + ux * lon) * h;
+            vy += (ay + py * lat + uy * lon) * h;
             x += vx * h;
             y += vy * h;
         }
@@ -408,7 +419,7 @@ private:
     long rx_ = 0, ry_ = 0;
     Rng rng_;
     Noise1D n_wob_, n_tx_, n_ty_;
-    double arc_bias_ = 0.0, zeta_ = 1.0;
+    double arc_bias_ = 0.0, zeta_ = 1.0, hook_px_ = 0.0;
 };
 
 // ---------------------------------------------------------------- Playback

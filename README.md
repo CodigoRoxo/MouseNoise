@@ -38,7 +38,7 @@ Você diz **onde** o mouse tem que chegar e o MouseNoise cuida do **como**: em v
 pip install "git+https://github.com/CodigoRoxo/MouseNoise.git#subdirectory=python"
 ```
 
-C++: copie o `mousenoise.hpp` ou use CMake:
+C++: o jeito mais simples é **copiar o [`mousenoise.hpp`](cpp/include/mousenoise/mousenoise.hpp) direto para a pasta do seu projeto** e incluir com aspas (`#include "mousenoise.hpp"`). Se preferir CMake:
 ```cmake
 add_subdirectory(MouseNoise/cpp)
 target_link_libraries(seu_app PRIVATE mousenoise::mousenoise)
@@ -54,7 +54,7 @@ mouse.click(300, 300)
 mouse.drag_to(1200, 420)
 ```
 ```cpp
-#include <mousenoise/mousenoise.hpp>
+#include "mousenoise.hpp"
 mousenoise::Mouse mouse(mousenoise::profiles::natural());   // Windows
 mouse.move_to(800, 400);
 mouse.drag_to(1200, 420);
@@ -91,7 +91,7 @@ mousenoise::Mouse mouse(mousenoise::profiles::natural(), /*relative=*/true);
 
 ## Alvo em movimento (preservação de velocidade + ponto futuro)
 
-Quando o alvo se mexe enquanto o botão continua pressionado, use `Tracker` (passo a passo) ou `mouse.follow` / `mouse.follow_by`: em vez de parar e recomeçar do zero, o cursor **preserva o vetor velocidade atual** e aponta para o **ponto futuro estimado** da nova posição do alvo.
+Quando o alvo se mexe enquanto o botão continua pressionado, use `Tracker` (passo a passo) ou `mouse.follow` / `mouse.follow_by`: em vez de parar e recomeçar do zero, o cursor **preserva o vetor velocidade atual**, aplica **vento 2D + voltinha na chegada** e aponta para o **ponto futuro estimado** da nova posição do alvo.
 
 ```python
 from mousenoise import Tracker
@@ -112,8 +112,77 @@ mouse.follow(lambda: detectar_alvo() if botao_pressionado() else None, target_wi
 mouse.follow_by(lambda: detectar_offset_fov() if botao_pressionado() else None, target_width=24)
 ```
 ```cpp
+#include "mousenoise.hpp"
+
 mousenoise::Tracker tracker({100, 300}, mousenoise::profiles::natural(), /*seed=*/42);
 auto pt = tracker.step({alvo_x, alvo_y});        // ou tracker.step_delta(...) / tracker.step_by({dx, dy})
+```
+
+---
+
+## Câmera 3D (mira fixa no centro da tela) vs. Desktop 2D
+
+No desktop 2D (como no Paint ou navegador), quando você envia `dx = +10`, **o cursor anda** `+10 px` na tela e o alvo continua na coordenada fixa dele.
+
+Já em uma **câmera 3D** (Raw Input):
+- O mouse/mira **nunca sai do centro da tela** `(centro_x, centro_y)`.
+- Quando você envia `MOUSEEVENTF_MOVE` com `(dx, dy)`, é **o mundo 3D que gira no sentido oposto**, trazendo o alvo para perto do centro da tela.
+
+Por isso, em câmera centralizada, a cada frame você calcula o **offset** (distância restante do alvo até o centro da tela) e usa **`tracker.step_by({offset_x, offset_y}, dt)`**:
+
+```cpp
+mousenoise::Tracker tr({0.0, 0.0}, mousenoise::profiles::natural());
+
+while (GetAsyncKeyState(VK_XBUTTON1) & 0x8000) {
+    double offset_x = (alvo_tela_x - centro_x) * escala_sens;
+    double offset_y = (alvo_tela_y - centro_y) * escala_sens;
+
+    auto d = tr.step_by({offset_x, offset_y}, 0.008);
+    // envie (d.dx, d.dy) via SendInput(MOUSEEVENTF_MOVE)
+}
+```
+
+### Por que o `step_by` não se confunde quando a câmera gira?
+Internamente, `step_by({offset_x, offset_y})` faz `step_delta({tr.x + offset_x, tr.y + offset_y})`:
+- `tr.x` e `tr.y` guardam o **total acumulado que a sua câmera já girou** desde que o botão foi pressionado.
+- Se a câmera girou `+30` para a direita (`tr.x` subiu `+30`), a imagem do alvo na tela ficou `30` mais perto do centro (`offset_x` caiu `-30`).
+- A soma `tr.x + offset_x` permanece **constante** se o alvo estiver parado no mundo 3D, e só muda se o **próprio alvo estiver andando no mundo**! Assim o `Tracker` estima a velocidade real do alvo e calcula o ponto futuro sem ser enganado pelo giro da própria câmera.
+
+---
+
+## Velocidade de puxo, DPI alta e continuidade com a mão do usuário
+
+Como o movimento gerado não vem da mão física do usuário, existem 3 ajustes para evitar qualquer contraste brusco de velocidade entre o movimento manual anterior e o início do `MouseNoise`:
+
+1. **Herdar a velocidade em que a mão já estava (`initial_velocity`)**:
+   Se o usuário já estava movendo o mouse físico a `1500 px/s` no instante em que apertou o botão, começar o `Tracker` com velocidade `(0, 0)` causaria uma "freada" artificial nos primeiros milissegundos. Passe a velocidade recente do mouse em `initial_velocity`:
+   ```python
+   tracker = Tracker(start=(0, 0), profile="natural", initial_velocity=(vel_mao_x, vel_mao_y))
+   ```
+   ```cpp
+   mousenoise::Tracker tr({0, 0}, mousenoise::profiles::natural(), seed, /*lead=*/1.0, {vel_mao_x, vel_mao_y});
+   ```
+2. **Ritmo do usuário (`speed`)**:
+   A velocidade do puxo segue a Lei de Fitts ($T = (a + b \log_2(D/W + 1)) / \text{speed}$): longe do alvo o puxo acelera rápido e perto do alvo freia suavemente. Se o usuário tem a mão naturalmente rápida, aumente `speed` (ex.: `speed = 1.4` a `2.0`) ou use o perfil `fast`.
+3. **Escala DPI × Sensibilidade (`escala_sens`) em câmeras 3D**:
+   Quem usa **DPI muito alta** com sensibilidade baixa dentro do aplicativo precisa de mais *counts* de `SendInput` para girar a mesma quantidade de pixels na tela. Multiplicar `(alvo_tela_x - centro_x)` por `escala_sens` (a razão `counts / pixel` daquela configuração) faz o `Tracker` escalar automaticamente a força da mola para percorrer os counts extras no mesmo tempo humano.
+
+---
+
+## Arraste contínuo para baixo (compensação / drift) + movimento até o alvo
+
+Para gerar um arraste humanizado contínuo para baixo (ou seguindo uma curva no tempo `(curva_x(t), curva_y(t))`) sem descer em linha reta robótica (`dx = 0`), basta avançar o ponto-guia do `Tracker` a cada tick — e, se quiser combinar com o movimento até o alvo no mesmo frame, somar os deltas antes de enviar um único `SendInput`:
+
+```cpp
+// 1) Deltas em direção ao alvo
+auto d_alvo = tr_alvo.step_by({offset_x, offset_y}, dt);
+
+// 2) Deltas do arraste contínuo para baixo com vento 2D e tremor lateral
+alvo_arraste_y += velocidade_descida * dt;
+auto d_arraste = tr_arraste.step_delta({0.0, alvo_arraste_y}, dt);
+
+// 3) Envia um único movimento combinado no frame
+enviar_mouse_relativo(d_alvo.dx + d_arraste.dx, d_alvo.dy + d_arraste.dy);
 ```
 
 ## Só os pontos, para qualquer API

@@ -2,7 +2,7 @@
 // uso: dump_path <perfil> <seed> <sx> <sy> <ex> <ey> [target_width speed [d]]
 //   saída: "x,y,t" por linha, ou "dx,dy,t" se o último argumento for "d".
 #define MOUSENOISE_NO_WIN32
-#include <mousenoise/mousenoise.hpp>
+#include "mousenoise/mousenoise.hpp"
 
 #include <cstdio>
 #include <cstdlib>
