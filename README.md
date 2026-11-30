@@ -1,6 +1,6 @@
 <p align="center"><img src="assets/logo.png" alt="MouseNoise" width="600"></p>
 
-# 🖱️ MouseNoise
+# MouseNoise
 
 **Movimento de mouse humanizado, com a mesma lógica em várias linguagens.**
 
