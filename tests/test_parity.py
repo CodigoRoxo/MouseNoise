@@ -1,0 +1,59 @@
+"""Garante que Python e C++ geram a MESMA trajetória para a mesma seed.
+
+Requer o binário cpp/build/dump_path(.exe); o teste é pulado se não existir.
+"""
+
+import pathlib
+import subprocess
+import sys
+
+import pytest
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "python"))
+
+from mousenoise import generate_path  # noqa: E402
+
+EXE = next((p for p in [ROOT / "cpp/build/dump_path.exe", ROOT / "cpp/build/dump_path"] if p.exists()), None)
+
+CASES = [
+    (prof, seed, s, e)
+    for prof in ["natural", "precise", "fast", "lazy", "robotic"]
+    for seed in [1, 42, 123456789, 18446744073709551615]
+    for s, e in [((100, 300), (900, 250)), ((50, 50), (60, 40)), ((1200, 800), (300, 100))]
+]
+
+
+@pytest.mark.skipif(EXE is None, reason="compile cpp/tools/dump_path.cpp primeiro")
+@pytest.mark.parametrize("prof,seed,start,end", CASES)
+def test_python_matches_cpp(prof, seed, start, end):
+    out = subprocess.run([str(EXE), prof, str(seed), *map(str, (*start, *end))],
+                         capture_output=True, text=True, check=True).stdout
+    cpp = [tuple(map(float, line.split(","))) for line in out.split()]
+    py = generate_path(start, end, prof, seed)
+    assert len(cpp) == len(py)
+    for (cx, cy, ct), p in zip(cpp, py):
+        assert abs(cx - p.x) < 1e-6 and abs(cy - p.y) < 1e-6 and abs(ct - p.t) < 1e-9
+
+
+TUNED = [(prof, seed, w, sp) for prof in ["natural", "fast", "lazy"]
+         for seed in [3, 99] for w, sp in [(5, 1.0), (80, 2.5), (20, 0.5)]]
+
+
+def _cpp(*args):
+    out = subprocess.run([str(EXE), *map(str, args)], capture_output=True, text=True, check=True).stdout
+    return [tuple(map(float, line.split(","))) for line in out.split()]
+
+
+@pytest.mark.skipif(EXE is None, reason="compile cpp/tools/dump_path.cpp primeiro")
+@pytest.mark.parametrize("prof,seed,width,speed", TUNED)
+def test_speed_width_and_deltas_match_cpp(prof, seed, width, speed):
+    from mousenoise import to_deltas
+    py = generate_path((-37.5, 12.5), (845.5, -300.5), prof, seed, target_width=width, speed=speed)
+    cpp = _cpp(prof, seed, -37.5, 12.5, 845.5, -300.5, width, speed)
+    assert len(cpp) == len(py)
+    for (cx, cy, ct), p in zip(cpp, py):
+        assert abs(cx - p.x) < 1e-6 and abs(cy - p.y) < 1e-6 and abs(ct - p.t) < 1e-9
+    d_cpp = _cpp(prof, seed, -37.5, 12.5, 845.5, -300.5, width, speed, "d")
+    d_py = to_deltas(py)
+    assert [(int(a), int(b)) for a, b, _ in d_cpp] == [(a, b) for a, b, _ in d_py]

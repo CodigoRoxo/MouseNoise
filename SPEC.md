@@ -1,0 +1,148 @@
+# MouseNoise — Especificação do algoritmo (v1)
+
+Este documento é a **fonte da verdade**. Toda implementação (Python, C++, e
+futuros ports em JS, C#, Rust, Go…) deve seguir estes passos **na mesma ordem
+de consumo do RNG**, para que `mesma seed + mesmo perfil + mesmos pontos =
+mesma trajetória` em qualquer linguagem. O teste `tests/test_parity.py` cobra
+isso com tolerância de 1e-6 px.
+
+Toda aritmética é em `double` (IEEE-754 64 bits).
+
+## 1. Primitivas
+
+### 1.1 RNG — SplitMix64
+```
+next_u64():  state += 0x9E3779B97F4A7C15            (mod 2^64)
+             z = state
+             z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9
+             z = (z ^ (z >> 27)) * 0x94D049BB133111EB
+             return z ^ (z >> 31)
+uniform(a,b) = a + (b - a) * ((next_u64() >> 11) * 2^-53)
+chance(p)    = uniform(0,1) < p
+sign()       = uniform(0,1) < 0.5 ? -1 : +1
+below(n)     = next_u64() mod n
+```
+Vetor de teste (seed 0): `0xE220A8397B1DCDAF`, `0x6E789E6AA1B965F4`.
+
+> ⚠️ **Nunca** combine duas chamadas ao RNG na mesma expressão
+> (`sign() * uniform()`): em C/C++ a ordem de avaliação não é definida.
+
+### 1.2 Noise1D (Perlin 1D, 3 oitavas) — consome 256 + 255 + 1 sorteios
+```
+construtor(rng):
+  grad[i] = rng.uniform(-1, 1)          para i = 0..255
+  perm = [0..255]; para i = 255 até 1: j = rng.below(i+1); troca perm[i], perm[j]
+  perm estendido para 512 (perm[i] = perm[i & 255])
+  offset = rng.uniform(0, 1000)
+
+single(x): fl = floor(x); f = x - fl; i0 = int(fl) & 255
+           n0 = grad[perm[i0]] * f;  n1 = grad[perm[i0+1]] * (f - 1)
+           return 2 * (n0 + fade(f) * (n1 - n0))      fade(t) = t³(t(6t - 15) + 10)
+noise(x):  x += offset; soma 3 oitavas (amp 1, .5, .25; freq 1, 2, 4), divide por 1.75,
+           clamp em [-1, 1]
+```
+
+## 2. Perfil
+Campos e padrões (perfil `natural`) — idênticos em todas as linguagens:
+
+| campo | padrão | significado |
+|---|---|---|
+| fitts_a, fitts_b | 0.10, 0.11 | Lei de Fitts: `T = a + b·log2(D/W + 1)` |
+| target_width (W) | 20 | largura efetiva do alvo (px) |
+| duration_jitter | 0.15 | ±15% na duração |
+| min/max_duration | 0.08 / 2.5 | limites (s) |
+| sample_rate | 125 | Hz |
+| timing_jitter | 0.15 | variação no intervalo entre amostras |
+| speed | 1.0 | multiplicador de velocidade (divide a duração antes do clamp) |
+| arc_strength | 0.12 | curvatura (fração da distância) |
+| arc_same_side | 0.8 | prob. dos 2 pontos de controle curvarem pro mesmo lado |
+| wobble / wobble_max_px / wobble_frequency | 0.025 / 18 / 2.5 | ondulação orgânica |
+| tremor_px | 0.6 | tremor da mão |
+| peak_velocity_at | 0.42 | onde ocorre o pico de velocidade (0..1) |
+| overshoot_chance / min_px / max_px / min_distance | 0.30 / 4 / 14 / 120 | passar do alvo e corrigir |
+| hook_chance / min_px / max_px / fraction | 0.65 / 2 / 9 / 0.14 | curvinha na chegada |
+| settle_time | 0 | s de micro-tremor parado no fim |
+
+Presets: `natural`, `precise`, `fast`, `lazy`, `robotic` (ver implementações).
+
+## 3. generate_path(start, end, profile, seed)
+
+```
+D = |end - start|;  se D < 0.5: retorna [(end, t=0)]
+u = (end - start)/D
+rng = Rng(seed)
+dur = clamp((a + b·log2(D/W + 1)) · (1 + rng.uniform(-dj, dj)) / speed, min, max)
+
+se D >= overshoot_min_distance E rng.chance(overshoot_chance):
+    amt  = rng.uniform(ov_min, ov_max)
+    side = rng.uniform(-0.5, 0.5) · amt
+    aim  = end + u·amt + perp(u)·side              perp(u) = (-u.y, u.x)
+    pts  = segment(start, aim, dur·0.85, hook=não, escala=1,   t0=0)
+    corr = segment(aim,   end, dur·0.15 + 0.06, hook=sim, escala=0.3, t0=último t)
+    pts += corr sem o primeiro ponto
+senão:
+    pts = segment(start, end, dur, hook=sim, escala=1, t0=0)
+
+se settle_time > 0:
+    nx = Noise1D(rng); ny = Noise1D(rng)
+    k = ceil(settle_time · rate); te = último t
+    para i = 1..k: t = te + i/rate; ponto (end + tremor·(nx(12t), ny(12t)), t)
+    ponto final (end, te + (k+1)/rate)
+```
+
+### 3.1 segment(a, b, dur, allow_hook, scale, t0)
+```
+d = b - a; D = |d|; se D < 0.5: retorna [(a,t0), (b,t0+dur)]
+u = d/D; p = (-u.y, u.x)
+
+# arco (Bézier cúbica)
+s1 = rng.sign()
+s2 = rng.chance(arc_same_side) ? s1 : -s1
+arc = arc_strength · D · scale
+off1 = s1 · arc · rng.uniform(0.3, 1);  off2 = s2 · arc · rng.uniform(0.3, 1)
+k1 = rng.uniform(0.2, 0.4);  k2 = rng.uniform(0.6, 0.8)
+c1 = a + d·k1 + p·off1;  c2 = a + d·k2 + p·off2
+
+n_wob = Noise1D(rng); n_tx = Noise1D(rng); n_ty = Noise1D(rng)      # nesta ordem
+wob = min(wobble·D, wobble_max_px) · scale
+
+hook = 0
+se allow_hook E rng.chance(hook_chance):
+    hs = rng.sign(); hm = rng.uniform(hook_min, hook_max)
+    hook = hs · hm · min(1, D/150)
+
+n = max(2, ceil(dur · rate)); dt = 1/rate
+ts = [0]; acc = 0
+repete n vezes: acc += dt·(1 + rng.uniform(-tj, tj)); ts.push(acc)
+ts[i] *= dur/acc
+
+expo = ln(0.5) / ln(clamp(peak_velocity_at, 0.05, 0.95))
+para i = 0..n:
+    i == 0: ponto (a, t0);  i == n: ponto (b, t0 + dur)
+    s   = minjerk((ts[i]/dur)^expo)          minjerk(w) = w³(10 + w(-15 + 6w))
+    B   = bezier(a, c1, c2, b; s)
+    off = wob · sin(π·s) · n_wob(s · wobble_frequency)
+    se hook ≠ 0 E s > 1 - hook_fraction:
+        q = (s - (1 - hook_fraction)) / hook_fraction
+        off += hook · 4q(1 - q)
+    tf  = tremor_px · (1 - s^8)
+    ponto (B + p·off + tf·(n_tx(12·t), n_ty(12·t)), t0 + t)     t = ts[i]
+```
+
+### 3.2 to_deltas(path) — modo relativo
+```
+c = round(path[0]);  para cada ponto seguinte: n = round(ponto)
+se n ≠ c: emite (n - c, t); c = n
+```
+Arredondamento: metade se afasta do zero (`std::lround`) — **não** use o
+`round()` do Python, que arredonda metade para o par.
+
+## 4. Por que cada etapa existe
+- **Lei de Fitts** — movimentos longos/alvos pequenos demoram mais, como em humanos.
+- **Minimum-jerk + time-warp** — perfil de velocidade em sino, assimétrico: acelera rápido, freia devagar.
+- **Bézier com arco** — o braço gira no pulso/cotovelo; trajetos retos são raros.
+- **Perlin noise** — desvios sem padrão, mas contínuos (nada de "chiado").
+- **Tremor** — micro-oscilações de alta frequência, somem ao parar.
+- **Overshoot + correção** — passar do alvo e voltar com um sub-movimento curto.
+- **Hook** — a curvinha pra cima/baixo no final do arraste.
+- **Timing jitter** — eventos de mouse reais não chegam em intervalos perfeitos.

@@ -1,0 +1,15 @@
+cmake_minimum_required(VERSION 3.14)
+project(mousenoise VERSION 0.1.0 LANGUAGES CXX)
+
+add_library(mousenoise INTERFACE)
+add_library(mousenoise::mousenoise ALIAS mousenoise)
+target_include_directories(mousenoise INTERFACE $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>)
+target_compile_features(mousenoise INTERFACE cxx_std_17)
+
+option(MOUSENOISE_BUILD_TOOLS "Compila exemplos e ferramentas" ${PROJECT_IS_TOP_LEVEL})
+if(MOUSENOISE_BUILD_TOOLS)
+  add_executable(dump_path tools/dump_path.cpp)
+  target_link_libraries(dump_path PRIVATE mousenoise)
+  add_executable(demo examples/demo.cpp)
+  target_link_libraries(demo PRIVATE mousenoise)
+endif()

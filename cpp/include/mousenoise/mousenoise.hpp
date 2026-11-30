@@ -1,0 +1,370 @@
+// MouseNoise — movimento de mouse humanizado (C++17, header-only).
+// Implementa SPEC.md. Mesma seed => mesma trajetória que a versão Python.
+//
+//   #include <mousenoise/mousenoise.hpp>
+//   auto path = mousenoise::generate_path({100, 300}, {900, 250}, mousenoise::profiles::natural(), 42);
+//   for (auto& p : path) { /* espere até p.t e mova para (p.x, p.y) */ }
+//
+// Para mover o mouse de verdade: mousenoise::Mouse (Windows nativo) ou
+// mousenoise::play(path, callback) com qualquer API (X11, SDL, engine...).
+#pragma once
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <random>
+#include <thread>
+#include <vector>
+
+namespace mousenoise {
+
+constexpr double kPi = 3.14159265358979323846;
+
+// ---------------------------------------------------------------- RNG (SPEC §1)
+class Rng {
+public:
+    explicit Rng(uint64_t seed) : state_(seed) {}
+    uint64_t next_u64() {
+        state_ += 0x9E3779B97F4A7C15ULL;
+        uint64_t z = state_;
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ULL;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBULL;
+        return z ^ (z >> 31);
+    }
+    double uniform(double a = 0.0, double b = 1.0) {
+        return a + (b - a) * (static_cast<double>(next_u64() >> 11) * (1.0 / 9007199254740992.0));
+    }
+    bool chance(double p) { return uniform() < p; }
+    double sign() { return uniform() < 0.5 ? -1.0 : 1.0; }
+    uint64_t below(uint64_t n) { return next_u64() % n; }
+
+private:
+    uint64_t state_;
+};
+
+// ---------------------------------------------------------------- Noise (SPEC §1)
+class Noise1D {
+public:
+    explicit Noise1D(Rng& rng) {
+        for (int i = 0; i < 256; ++i) grad_[i] = rng.uniform(-1.0, 1.0);
+        int perm[256];
+        for (int i = 0; i < 256; ++i) perm[i] = i;
+        for (int i = 255; i > 0; --i) {
+            int j = static_cast<int>(rng.below(static_cast<uint64_t>(i + 1)));
+            std::swap(perm[i], perm[j]);
+        }
+        for (int i = 0; i < 512; ++i) perm_[i] = perm[i & 255];
+        offset_ = rng.uniform(0.0, 1000.0);
+    }
+    double operator()(double x) const {
+        x += offset_;
+        double total = 0, amp = 1, freq = 1, norm = 0;
+        for (int o = 0; o < 3; ++o) {
+            total += single(x * freq) * amp;
+            norm += amp;
+            amp *= 0.5;
+            freq *= 2.0;
+        }
+        return std::clamp(total / norm, -1.0, 1.0);
+    }
+
+private:
+    static double fade(double t) { return t * t * t * (t * (t * 6.0 - 15.0) + 10.0); }
+    double single(double x) const {
+        double fl = std::floor(x);
+        double f = x - fl;
+        int i0 = static_cast<int>(static_cast<long long>(fl) & 255);
+        double g0 = grad_[perm_[i0]], g1 = grad_[perm_[i0 + 1]];
+        double n0 = g0 * f, n1 = g1 * (f - 1.0);
+        return 2.0 * (n0 + fade(f) * (n1 - n0));
+    }
+    double grad_[256];
+    int perm_[512];
+    double offset_;
+};
+
+// ---------------------------------------------------------------- Profile (SPEC §2)
+struct Profile {
+    double fitts_a = 0.10, fitts_b = 0.11, target_width = 20.0;
+    double duration_jitter = 0.15, min_duration = 0.08, max_duration = 2.5;
+    double sample_rate = 125.0, timing_jitter = 0.15;
+    double speed = 1.0;  // multiplicador de velocidade (2.0 = metade do tempo)
+    double arc_strength = 0.12, arc_same_side = 0.8;
+    double wobble = 0.025, wobble_max_px = 18.0, wobble_frequency = 2.5;
+    double tremor_px = 0.6;
+    double peak_velocity_at = 0.42;
+    double overshoot_chance = 0.30, overshoot_min_px = 4.0, overshoot_max_px = 14.0;
+    double overshoot_min_distance = 120.0;
+    double hook_chance = 0.65, hook_min_px = 2.0, hook_max_px = 9.0, hook_fraction = 0.14;
+    double settle_time = 0.0;
+};
+
+namespace profiles {
+inline Profile natural() { return {}; }
+inline Profile precise() {
+    Profile p; p.fitts_b = 0.14; p.arc_strength = 0.06; p.wobble = 0.012; p.tremor_px = 0.3;
+    p.overshoot_chance = 0.12; p.overshoot_min_px = 2.0; p.overshoot_max_px = 6.0;
+    p.hook_chance = 0.35; p.hook_min_px = 1.0; p.hook_max_px = 4.0; return p;
+}
+inline Profile fast() {
+    Profile p; p.fitts_a = 0.05; p.fitts_b = 0.07; p.arc_strength = 0.16; p.wobble = 0.03;
+    p.peak_velocity_at = 0.38; p.overshoot_chance = 0.5; p.overshoot_min_px = 8.0;
+    p.overshoot_max_px = 25.0; p.hook_chance = 0.8; p.hook_min_px = 3.0; p.hook_max_px = 12.0;
+    return p;
+}
+inline Profile lazy() {
+    Profile p; p.fitts_a = 0.2; p.fitts_b = 0.16; p.arc_strength = 0.18; p.wobble = 0.04;
+    p.tremor_px = 0.9; p.overshoot_chance = 0.2; p.hook_chance = 0.7; p.settle_time = 0.08;
+    return p;
+}
+inline Profile robotic() {
+    Profile p; p.duration_jitter = 0; p.timing_jitter = 0; p.arc_strength = 0; p.wobble = 0;
+    p.tremor_px = 0; p.peak_velocity_at = 0.5; p.overshoot_chance = 0; p.hook_chance = 0;
+    return p;
+}
+}  // namespace profiles
+
+struct Vec2 { double x, y; };
+struct Point { double x, y, t; };
+
+// ---------------------------------------------------------------- Path (SPEC §3)
+namespace detail {
+inline double min_jerk(double w) { return w * w * w * (10.0 + w * (-15.0 + 6.0 * w)); }
+
+inline std::vector<Point> segment(Vec2 a, Vec2 b, double dur, Rng& rng, const Profile& p,
+                                  bool allow_hook, double scale, double t0) {
+    double dx = b.x - a.x, dy = b.y - a.y;
+    double dist = std::hypot(dx, dy);
+    if (dist < 0.5) return {{a.x, a.y, t0}, {b.x, b.y, t0 + dur}};
+    double ux = dx / dist, uy = dy / dist, px = -uy, py = ux;
+
+    double sgn = rng.sign();
+    double sgn2 = rng.chance(p.arc_same_side) ? sgn : -sgn;
+    double arc = p.arc_strength * dist * scale;
+    double off1 = sgn * arc * rng.uniform(0.3, 1.0);
+    double off2 = sgn2 * arc * rng.uniform(0.3, 1.0);
+    double k1 = rng.uniform(0.2, 0.4), k2 = rng.uniform(0.6, 0.8);
+    double c1x = a.x + dx * k1 + px * off1, c1y = a.y + dy * k1 + py * off1;
+    double c2x = a.x + dx * k2 + px * off2, c2y = a.y + dy * k2 + py * off2;
+
+    Noise1D n_wob(rng), n_tx(rng), n_ty(rng);
+    double wob = std::min(p.wobble * dist, p.wobble_max_px) * scale;
+
+    double hook = 0.0;
+    if (allow_hook && rng.chance(p.hook_chance)) {
+        // Duas chamadas separadas: em C++ a ordem dos operandos de `*` não é definida.
+        double hs = rng.sign();
+        double hm = rng.uniform(p.hook_min_px, p.hook_max_px);
+        hook = hs * hm * std::min(1.0, dist / 150.0);
+    }
+
+    int n = std::max(2, static_cast<int>(std::ceil(dur * p.sample_rate)));
+    double dt = 1.0 / p.sample_rate;
+    std::vector<double> ts{0.0};
+    double acc = 0.0;
+    for (int i = 0; i < n; ++i) {
+        acc += dt * (1.0 + rng.uniform(-p.timing_jitter, p.timing_jitter));
+        ts.push_back(acc);
+    }
+    double k = dur / acc;
+    for (double& t : ts) t *= k;
+
+    double peak = std::min(0.95, std::max(0.05, p.peak_velocity_at));
+    double expo = std::log(0.5) / std::log(peak);
+    double hf = p.hook_fraction;
+
+    std::vector<Point> out;
+    out.reserve(ts.size());
+    for (int i = 0; i <= n; ++i) {
+        double t = ts[i];
+        if (i == 0) { out.push_back({a.x, a.y, t0}); continue; }
+        if (i == n) { out.push_back({b.x, b.y, t0 + dur}); break; }
+        double s = min_jerk(std::pow(t / dur, expo));
+        double m = 1.0 - s;
+        double bez_x = m * m * m * a.x + 3 * m * m * s * c1x + 3 * m * s * s * c2x + s * s * s * b.x;
+        double bez_y = m * m * m * a.y + 3 * m * m * s * c1y + 3 * m * s * s * c2y + s * s * s * b.y;
+        double off = wob * std::sin(kPi * s) * n_wob(s * p.wobble_frequency);
+        if (hook != 0.0 && s > 1.0 - hf) {
+            double q = (s - (1.0 - hf)) / hf;
+            off += hook * 4.0 * q * (1.0 - q);
+        }
+        double tf = p.tremor_px * (1.0 - std::pow(s, 8));
+        out.push_back({bez_x + px * off + tf * n_tx(t * 12.0),
+                       bez_y + py * off + tf * n_ty(t * 12.0), t0 + t});
+    }
+    return out;
+}
+}  // namespace detail
+
+inline uint64_t random_seed() {
+    std::random_device rd;
+    return (static_cast<uint64_t>(rd()) << 32) ^ rd();
+}
+
+inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, uint64_t seed) {
+    double dx = end.x - start.x, dy = end.y - start.y;
+    double dist = std::hypot(dx, dy);
+    if (dist < 0.5) return {{end.x, end.y, 0.0}};
+    double ux = dx / dist, uy = dy / dist;
+    Rng rng(seed);
+
+    double duration = p.fitts_a + p.fitts_b * std::log2(dist / p.target_width + 1.0);
+    duration *= 1.0 + rng.uniform(-p.duration_jitter, p.duration_jitter);
+    duration /= p.speed;
+    duration = std::min(p.max_duration, std::max(p.min_duration, duration));
+
+    std::vector<Point> pts;
+    if (dist >= p.overshoot_min_distance && rng.chance(p.overshoot_chance)) {
+        double amt = rng.uniform(p.overshoot_min_px, p.overshoot_max_px);
+        double side = rng.uniform(-0.5, 0.5) * amt;
+        Vec2 aim{end.x + ux * amt - uy * side, end.y + uy * amt + ux * side};
+        pts = detail::segment(start, aim, duration * 0.85, rng, p, false, 1.0, 0.0);
+        auto corr = detail::segment(aim, end, duration * 0.15 + 0.06, rng, p, true, 0.3, pts.back().t);
+        pts.insert(pts.end(), corr.begin() + 1, corr.end());
+    } else {
+        pts = detail::segment(start, end, duration, rng, p, true, 1.0, 0.0);
+    }
+
+    if (p.settle_time > 0.0) {
+        Noise1D n_x(rng), n_y(rng);
+        int steps = static_cast<int>(std::ceil(p.settle_time * p.sample_rate));
+        double t_end = pts.back().t;
+        for (int i = 1; i <= steps; ++i) {
+            double t = t_end + i / p.sample_rate;
+            pts.push_back({end.x + p.tremor_px * n_x(t * 12.0), end.y + p.tremor_px * n_y(t * 12.0), t});
+        }
+        pts.push_back({end.x, end.y, t_end + (steps + 1) / p.sample_rate});
+    }
+    return pts;
+}
+
+inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p = {}) {
+    return generate_path(start, end, p, random_seed());
+}
+
+// Atalho: sobrescreve o tamanho do alvo (px) e a velocidade sem montar um Profile.
+inline std::vector<Point> generate_path(Vec2 start, Vec2 end, Profile p, uint64_t seed,
+                                        double target_width, double speed = 1.0) {
+    p.target_width = std::max(1.0, target_width);
+    p.speed = speed;
+    return generate_path(start, end, p, seed);
+}
+
+struct Delta { int dx, dy; double t; };
+
+// Converte em deslocamentos RELATIVOS inteiros (raw input, RDP, VMs). A soma dos
+// deltas leva exatamente ao destino arredondado; deltas (0,0) são omitidos.
+inline std::vector<Delta> to_deltas(const std::vector<Point>& path) {
+    std::vector<Delta> out;
+    if (path.empty()) return out;
+    long cx = std::lround(path[0].x), cy = std::lround(path[0].y);
+    for (size_t i = 1; i < path.size(); ++i) {
+        long nx = std::lround(path[i].x), ny = std::lround(path[i].y);
+        if (nx != cx || ny != cy) {
+            out.push_back({int(nx - cx), int(ny - cy), path[i].t});
+            cx = nx; cy = ny;
+        }
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------- Playback
+using MoveFn = std::function<void(int x, int y)>;
+
+// Reproduz a trajetória em tempo real chamando `move` (bloqueante).
+inline void play(const std::vector<Point>& path, const MoveFn& move) {
+    using clock = std::chrono::steady_clock;
+    auto t0 = clock::now();
+    int lx = INT32_MIN, ly = INT32_MIN;
+    for (const auto& pt : path) {
+        auto due = t0 + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(pt.t));
+        std::this_thread::sleep_until(due);
+        int x = static_cast<int>(std::lround(pt.x)), y = static_cast<int>(std::lround(pt.y));
+        if (x != lx || y != ly) { move(x, y); lx = x; ly = y; }
+    }
+}
+
+// Reproduz em tempo real enviando deslocamentos relativos via `move_rel` (bloqueante).
+inline void play_relative(const std::vector<Point>& path, const MoveFn& move_rel) {
+    using clock = std::chrono::steady_clock;
+    auto t0 = clock::now();
+    for (const auto& d : to_deltas(path)) {
+        std::this_thread::sleep_until(
+            t0 + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(d.t)));
+        move_rel(d.dx, d.dy);
+    }
+}
+
+}  // namespace mousenoise
+
+// ---------------------------------------------------------------- Windows backend
+#if defined(_WIN32) && !defined(MOUSENOISE_NO_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#ifdef _MSC_VER
+#pragma comment(lib, "user32.lib")
+#endif
+
+namespace mousenoise {
+class Mouse {
+public:
+    // relative=true envia deslocamentos (SendInput MOUSEEVENTF_MOVE) em vez de
+    // SetCursorPos — necessário em jogos com raw input, RDP e VMs.
+    explicit Mouse(Profile profile = {}, bool relative = false)
+        : profile_(profile), relative_(relative) { SetProcessDPIAware(); }
+
+    Vec2 position() const { POINT p; GetCursorPos(&p); return {double(p.x), double(p.y)}; }
+
+    // target_width: tamanho do elemento-alvo em px (<= 0 usa o do perfil).
+    void move_to(int x, int y, double target_width = 0, double speed = 1.0) {
+        run(generate_path(position(), {double(x), double(y)}, tuned(target_width, speed), random_seed()));
+    }
+    // Movimento relativo (ex.: alvo localizado a partir do centro do FOV).
+    void move_by(int dx, int dy, double target_width = 0, double speed = 1.0) {
+        auto path = generate_path({0, 0}, {double(dx), double(dy)}, tuned(target_width, speed), random_seed());
+        if (!relative_) { Vec2 o = position(); for (auto& p : path) { p.x += o.x; p.y += o.y; } }
+        run(path);
+    }
+    void drag_to(int x, int y, double target_width = 0, double speed = 1.0) {
+        button(MOUSEEVENTF_LEFTDOWN);
+        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        move_to(x, y, target_width, speed);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        button(MOUSEEVENTF_LEFTUP);
+    }
+    void click(int x, int y, double target_width = 0, double speed = 1.0) {
+        move_to(x, y, target_width, speed);
+        button(MOUSEEVENTF_LEFTDOWN);
+        std::this_thread::sleep_for(std::chrono::milliseconds(70));
+        button(MOUSEEVENTF_LEFTUP);
+    }
+    Profile profile_;
+
+private:
+    bool relative_;
+    Profile tuned(double w, double speed) const {
+        Profile p = profile_;
+        if (w > 0) p.target_width = std::max(1.0, w);
+        p.speed = speed * profile_.speed;
+        return p;
+    }
+    void run(const std::vector<Point>& path) const {
+        if (relative_) play_relative(path, [](int dx, int dy) {
+            INPUT in{}; in.type = INPUT_MOUSE; in.mi.dx = dx; in.mi.dy = dy;
+            in.mi.dwFlags = MOUSEEVENTF_MOVE; SendInput(1, &in, sizeof(INPUT));
+        });
+        else play(path, [](int x, int y) { SetCursorPos(x, y); });
+    }
+    static void button(DWORD flag) {
+        INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = flag; SendInput(1, &in, sizeof(INPUT));
+    }
+};
+}  // namespace mousenoise
+#endif
