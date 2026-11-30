@@ -28,6 +28,7 @@ Você diz **onde** o mouse tem que chegar e o MouseNoise cuida do **como**: em v
 ![curvinha no final](docs/hook.svg)
 ![overshoot](docs/overshoot.svg)
 ![alvo em movimento](docs/tracking.svg)
+![RCS e Move + RCS](docs/rcs.svg)
 ![perfil de velocidade](docs/velocity.svg)
 
 </details>
@@ -202,18 +203,66 @@ Como o movimento gerado não vem da mão física do usuário, existem 3 ajustes 
 
 ---
 
-## Arraste contínuo para baixo (compensação / drift) + movimento até o alvo
+## Arraste contínuo para baixo (Só RCS) e Move + RCS combinados
 
-O próprio `Tracker` aceita um vetor `drift = (vx_drift, vy_drift)` em `px/s` direto no `step`, `step_delta` e `step_by`. Isso permite puxar para o ponto B **e** puxar para baixo ao mesmo tempo compartilhando **o mesmo acumulador sub-pixel** e o mesmo vento 2D:
+![RCS e Move + RCS](docs/rcs.svg)
 
+O próprio `Tracker` aceita um vetor `drift = (vx_drift, vy_drift)` em `px/s` direto no `step`, `step_delta` e `step_by`. Isso aplica **oscilação lateral orgânica (Perlin 1D), variação longitudinal de ritmo e tremor** ao arraste para baixo, e permite combiná-lo com o puxo até o ponto B compartilhando **o mesmo acumulador sub-pixel**:
+
+### Caso A: Só o RCS (arraste contínuo humanizado para baixo, sem alvo)
+Passe `offset = (0, 0)` e defina a velocidade de descida em `drift = (0, vel_y)`:
+
+```python
+from mousenoise import Tracker
+
+tr = Tracker(profile="natural")
+while botao_tiro_pressionado():
+    # Desce a 180 px/s com micro-ondulação lateral orgânica e tremor da mão
+    dx, dy, _ = tr.step_by((0.0, 0.0), dt=0.008, drift=(0.0, 180.0))
+    if dx or dy:
+        enviar_mouse_relativo(dx, dy)
+    esperar(0.008)
+```
 ```cpp
-// 1) Puxa até o ponto B (offset_x, offset_y) E puxa para baixo (140 px/s) ao mesmo tempo!
-auto d = tr.step_by({offset_x, offset_y}, 0.008, /*drift=*/{0.0, 140.0});
-enviar_mouse_relativo(d.dx, d.dy);
-mousenoise::precise_sleep(0.008);  // sleep de alta precisão (sem o salto de 15.6 ms do Windows)
+#include "mousenoise.hpp"
 
-// 2) Ou, se quiser APENAS o arraste humanizado para baixo (sem alvo):
-auto d_rcs = tr.step_by({0.0, 0.0}, 0.008, /*drift=*/{0.0, 140.0});
+mousenoise::Tracker tr({0.0, 0.0}, mousenoise::profiles::natural());
+while (GetAsyncKeyState(VK_LBUTTON) & 0x8000) {
+    auto d = tr.step_by({0.0, 0.0}, 0.008, /*drift=*/{0.0, 180.0});
+    if (d.dx != 0 || d.dy != 0) enviar_mouse_relativo(d.dx, d.dy);
+    mousenoise::precise_sleep(0.008);
+}
+```
+
+### Caso B: Move até o alvo + RCS ao mesmo tempo
+Passe o `offset` do alvo `(offset_x, offset_y)` relativo ao centro da câmera 3D **e** o vetor `drift` na mesma chamada:
+
+```python
+from mousenoise import Tracker
+
+tr = Tracker(profile="natural")
+while botao_pressionado():
+    offset_x, offset_y = detectar_offset_alvo()  # distância do alvo até o centro da tela
+    rcs_y = 160.0 if atirando() else 0.0         # ativa o RCS junto quando estiver atirando
+
+    dx, dy, _ = tr.step_by((offset_x, offset_y), dt=0.008, drift=(0.0, rcs_y))
+    if dx or dy:
+        enviar_mouse_relativo(dx, dy)
+    esperar(0.008)
+```
+```cpp
+#include "mousenoise.hpp"
+
+mousenoise::Tracker tr({0.0, 0.0}, mousenoise::profiles::natural());
+while (GetAsyncKeyState(VK_XBUTTON1) & 0x8000) {
+    auto [offset_x, offset_y] = detectar_offset_alvo();
+    double rcs_y = (GetAsyncKeyState(VK_LBUTTON) & 0x8000) ? 160.0 : 0.0;
+
+    // Puxa pro alvo E puxa pra baixo ao mesmo tempo no mesmo acumulador sub-pixel!
+    auto d = tr.step_by({offset_x, offset_y}, 0.008, /*drift=*/{0.0, rcs_y});
+    if (d.dx != 0 || d.dy != 0) enviar_mouse_relativo(d.dx, d.dy);
+    mousenoise::precise_sleep(0.008);
+}
 ```
 
 ## Só os pontos, para qualquer API

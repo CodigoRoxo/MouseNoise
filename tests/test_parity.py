@@ -71,7 +71,8 @@ def test_tracker_matches_cpp(prof, seed, width, speed):
         if 25 <= step < 100:
             gx += 400.0 * dt
             gy += 250.0 * dt
-        py_pts.append(tr.step((gx, gy), dt))
+        drift = (0.0, 120.0) if step >= 50 else (0.0, 0.0)
+        py_pts.append(tr.step((gx, gy), dt, drift=drift))
     cpp_pts = _cpp(prof, seed, -37.5, 12.5, 845.5, -300.5, width, speed, "t")
     assert len(cpp_pts) == len(py_pts)
     for (cx, cy, ct), p in zip(cpp_pts, py_pts):
@@ -84,6 +85,7 @@ def test_tracker_matches_cpp(prof, seed, width, speed):
         if 25 <= step < 100:
             gx += 400.0 * dt
             gy += 250.0 * dt
-        py_deltas.append(tr_d.step_delta((gx, gy), dt))
+        drift = (0.0, 120.0) if step >= 50 else (0.0, 0.0)
+        py_deltas.append(tr_d.step_delta((gx, gy), dt, drift=drift))
     cpp_deltas = _cpp(prof, seed, -37.5, 12.5, 845.5, -300.5, width, speed, "td")
     assert [(int(a), int(b)) for a, b, _ in cpp_deltas] == [(a, b) for a, b, _ in py_deltas]

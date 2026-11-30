@@ -186,7 +186,13 @@ step(target, dt = 1/rate, drift = (0, 0)):
     (x, y) = g;  v = (0, 0);  retorna (g + (dx_drift, dy_drift), t)
   dist_fade = min(1, |g - (x,y)| / max(1, 0.5·W))
   act = min(1, (|v| · dist_fade + 0.5 · |drift|) / 80)
-  retorna ((x, y) + (dx_drift, dy_drift) + tremor_px · act · (n_tx(12t), n_ty(12t)), t)
+  drift_out = (dx_drift, dy_drift)
+  se |drift_out| > 1e-6 E |drift| > 0:
+    du = drift / |drift|;  dp = (-du.y, du.x);  ramp = min(1, |drift_out| / 30)
+    lat_off = ramp · wobble · 220 · n_wob(t · wobble_frequency · 1.2)
+    lon_off = ramp · wobble · 110 · n_tx(t · wobble_frequency + 17)
+    drift_out += dp · lat_off + du · lon_off
+  retorna ((x, y) + drift_out + tremor_px · act · (n_tx(12t), n_ty(12t)), t)
 
 step_delta(target, dt, drift = (0, 0)):
   pt = step(target, dt, drift);  nx, ny = lround(pt.x), lround(pt.y)

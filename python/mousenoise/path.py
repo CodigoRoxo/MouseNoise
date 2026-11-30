@@ -359,9 +359,22 @@ class Tracker:
         dist_fade = min(1.0, dist / max(1.0, p.target_width * 0.5))
         act = min(1.0, (spd * dist_fade + drift_spd * 0.5) / 80.0)
         tf_trem = p.tremor_px * act
+
+        drift_ox, drift_oy = self._dx_drift, self._dy_drift
+        ddist = math.hypot(drift_ox, drift_oy)
+        if ddist > 1e-6 and drift_spd > 0.0:
+            dux, duy = float(drift[0]) / drift_spd, float(drift[1]) / drift_spd
+            dpx, dpy = -duy, dux
+            ramp = min(1.0, ddist / 30.0)
+            wf = p.wobble_frequency
+            lat_off = ramp * p.wobble * 220.0 * self._n_wob(self.t * wf * 1.2)
+            lon_off = ramp * p.wobble * 110.0 * self._n_tx(self.t * wf + 17.0)
+            drift_ox += dpx * lat_off + dux * lon_off
+            drift_oy += dpy * lat_off + duy * lon_off
+
         return Point(
-            self.x + self._dx_drift + tf_trem * self._n_tx(self.t * 12.0),
-            self.y + self._dy_drift + tf_trem * self._n_ty(self.t * 12.0),
+            self.x + drift_ox + tf_trem * self._n_tx(self.t * 12.0),
+            self.y + drift_oy + tf_trem * self._n_ty(self.t * 12.0),
             self.t,
         )
 

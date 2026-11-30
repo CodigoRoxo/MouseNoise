@@ -389,8 +389,22 @@ public:
         double dist_fade = (std::min)(1.0, dist / (std::max)(1.0, profile.target_width * 0.5));
         double act = (std::min)(1.0, (spd * dist_fade + drift_spd * 0.5) / 80.0);
         double tf_trem = profile.tremor_px * act;
-        return {x + dx_drift_ + tf_trem * n_tx_(t * 12.0),
-                y + dy_drift_ + tf_trem * n_ty_(t * 12.0), t};
+
+        double drift_ox = dx_drift_, drift_oy = dy_drift_;
+        double ddist = std::hypot(drift_ox, drift_oy);
+        if (ddist > 1e-6 && drift_spd > 0.0) {
+            double dux = drift.x / drift_spd, duy = drift.y / drift_spd;
+            double dpx = -duy, dpy = dux;
+            double ramp = (std::min)(1.0, ddist / 30.0);
+            double wf = profile.wobble_frequency;
+            double lat_off = ramp * profile.wobble * 220.0 * n_wob_(t * wf * 1.2);
+            double lon_off = ramp * profile.wobble * 110.0 * n_tx_(t * wf + 17.0);
+            drift_ox += dpx * lat_off + dux * lon_off;
+            drift_oy += dpy * lat_off + duy * lon_off;
+        }
+
+        return {x + drift_ox + tf_trem * n_tx_(t * 12.0),
+                y + drift_oy + tf_trem * n_ty_(t * 12.0), t};
     }
 
     Delta step_delta(Vec2 target, double dt = 0.0, Vec2 drift = {0.0, 0.0}) {

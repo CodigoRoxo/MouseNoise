@@ -38,11 +38,12 @@ int main(int argc, char** argv) {
                 g.x += 400.0 * dt;
                 g.y += 250.0 * dt;
             }
+            Vec2 drift = (step >= 50) ? Vec2{0.0, 120.0} : Vec2{0.0, 0.0};
             if (mode == "td") {
-                Delta d = tr.step_delta(g, dt);
+                Delta d = tr.step_delta(g, dt, drift);
                 std::printf("%d,%d,%.17g\n", d.dx, d.dy, d.t);
             } else {
-                Point pt = tr.step(g, dt);
+                Point pt = tr.step(g, dt, drift);
                 std::printf("%.17g,%.17g,%.17g\n", pt.x, pt.y, pt.t);
             }
         }

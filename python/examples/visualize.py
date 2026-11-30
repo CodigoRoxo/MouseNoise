@@ -196,5 +196,58 @@ def tracking():
     s.save("tracking.svg")
 
 
+def rcs():
+    s = Svg(1000, 560, "MouseNoise — Só RCS (arraste pra baixo) e Move + RCS combinados")
+    s.text(24, 66, "1) Só RCS (arraste contínuo para baixo — zoom 4× na oscilação horizontal)", 15, INK, True)
+
+    # Coluna esquerda: 4 exemplos de Só RCS (vertical com zoom horizontal 4x para ver a ondulação orgânica)
+    for i, x_col in enumerate([85, 195, 305, 415]):
+        y_top, y_bot = 100, 480
+        s.path([type("P", (), {"x": x_col, "y": y_top})(),
+                type("P", (), {"x": x_col, "y": y_bot})()], GRAY, 1.0, dash="4 4")
+        s.dot(x_col, y_top, 4, INK)
+        for k, (prof, col) in enumerate([("natural", INK), ("fast", RED)]):
+            tr = Tracker((0, 0), prof, seed=20 + i * 7 + k)
+            pts = [type("P", (), {"x": x_col, "y": y_top})()]
+            for _ in range(110):
+                p = tr.step((0, 0), 0.008, drift=(0.0, 430.0))
+                pts.append(type("P", (), {"x": x_col + p.x * 4.0, "y": y_top + p.y})())
+            s.path(pts, col, 1.6)
+            s.path(pts[::4], col, 0, dots=1.4)
+
+    s.raw('<line x1="490" y1="52" x2="490" y2="515" stroke="#eee" stroke-width="2"/>')
+    s.text(520, 66, "2) Move até o alvo + RCS ao mesmo tempo", 15, INK, True)
+
+    # Coluna direita: 3 exemplos de Move pro alvo + RCS puxando pra baixo simultaneamente
+    combos = [
+        ((530, 120), (880, 105), (0.0, 120.0)),
+        ((940, 270), (560, 250), (0.0, 135.0)),
+        ((530, 410), (910, 380), (25.0, 145.0)),
+    ]
+    for i, (start, target, drift) in enumerate(combos):
+        # Linha tracejada robótica (puxo reto pro alvo + descida do drift)
+        tr_rob = Tracker(start, "robotic", seed=1)
+        rob_pts = [type("P", (), {"x": start[0], "y": start[1]})()]
+        for _ in range(95):
+            rob_pts.append(tr_rob.step(target, 0.008, drift=drift))
+        s.path(rob_pts, GRAY, 1.0, dash="4 4")
+        s.dot(*start, 4.5, INK)
+        s.dot(*target, 5.5, BLUE, ring=True)
+        s.text(target[0] + 10, target[1] + 4, "alvo inicial", 11, BLUE)
+        s.dot(rob_pts[-1].x, rob_pts[-1].y, 6, RED, ring=True)
+        s.text(rob_pts[-1].x + 10, rob_pts[-1].y + 4, "alvo + RCS", 11, RED)
+
+        for k, (prof, col) in enumerate([("natural", INK), ("fast", RED)]):
+            tr = Tracker(start, prof, seed=50 + i * 11 + k)
+            pts = [type("P", (), {"x": start[0], "y": start[1]})()]
+            for _ in range(95):
+                pts.append(tr.step(target, 0.008, drift=drift))
+            s.path(pts, col, 1.6)
+            s.path(pts[::4], col, 0, dots=1.4)
+
+    s.text(24, 540, "preto: natural · vermelho: fast · tracejado: robótico · azul: ponto do alvo sem RCS · pontos = amostras no tempo", 13)
+    s.save("rcs.svg")
+
+
 if __name__ == "__main__":
-    preview(); variety(); profiles(); hook(); overshoot(); velocity(); tracking()
+    preview(); variety(); profiles(); hook(); overshoot(); velocity(); tracking(); rcs()
