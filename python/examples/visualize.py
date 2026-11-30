@@ -216,36 +216,78 @@ def rcs():
             s.path(pts[::4], col, 0, dots=1.4)
 
     s.raw('<line x1="490" y1="52" x2="490" y2="515" stroke="#eee" stroke-width="2"/>')
-    s.text(520, 66, "2) Move até o alvo + RCS ao mesmo tempo", 14, INK, True)
+    s.text(520, 66, "2) Alvo em movimento (B → Bf) + RCS ao mesmo tempo", 14, INK, True)
 
-    # Coluna direita: 3 exemplos de Move pro alvo + RCS puxando pra baixo simultaneamente
-    combos = [
-        ((530, 120), (880, 105), (0.0, 120.0)),
-        ((940, 270), (560, 250), (0.0, 135.0)),
-        ((530, 410), (875, 380), (15.0, 145.0)),
-    ]
-    for i, (start, target, drift) in enumerate(combos):
-        # Linha tracejada robótica (puxo reto pro alvo + descida do drift)
-        tr_rob = Tracker(start, "robotic", seed=1)
-        rob_pts = [type("P", (), {"x": start[0], "y": start[1]})()]
-        for _ in range(95):
-            rob_pts.append(tr_rob.step(target, 0.008, drift=drift))
-        s.path(rob_pts, GRAY, 1.0, dash="4 4")
-        s.dot(*start, 4.5, INK)
-        s.dot(*target, 5.5, BLUE, ring=True)
-        s.text(target[0] + 10, target[1] + 4, "alvo inicial", 11, BLUE)
-        s.dot(rob_pts[-1].x, rob_pts[-1].y, 6, RED, ring=True)
-        s.text(rob_pts[-1].x + 10, rob_pts[-1].y + 4, "alvo + RCS", 11, RED)
+    # Caso 1 (topo direito): igual ao desenho — sai de A até a cabeça B; em B o inimigo anda
+    # para a direita (B -> Bf) enquanto o tiro sobe (Recoil ↑) e o mouse faz Move + RCS na diagonal!
+    s.text(520, 92, "a) Puxa A → B e acompanha o inimigo andando (B → Bf) + RCS", 12, "#555", True)
+    a1 = (530.0, 215.0)
+    b1 = (640.0, 145.0)
+    dt = 0.008
+    # Trajetória da cabeça do inimigo na tela (B -> Bf)
+    bf1 = (b1[0] + 340.0 * dt * 80, b1[1])
+    s.path([type("P", (), {"x": b1[0], "y": b1[1]})(),
+            type("P", (), {"x": bf1[0], "y": bf1[1]})()], "#2a9d4a", 2.0, dash="5 4")
+    # Seta de Recoil para cima em B
+    s.raw(f'<line x1="{b1[0]}" y1="{b1[1] - 10}" x2="{b1[0]}" y2="{b1[1] - 42}" '
+          f'stroke="{RED}" stroke-width="1.8"/>'
+          f'<polygon points="{b1[0]},{b1[1] - 48} {b1[0] - 4},{b1[1] - 39} {b1[0] + 4},{b1[1] - 39}" fill="{RED}"/>')
+    s.text(b1[0] + 8, b1[1] - 32, "Recoil ↑", 11, RED, True)
 
-        for k, (prof, col) in enumerate([("natural", INK), ("fast", RED)]):
-            tr = Tracker(start, prof, seed=50 + i * 11 + k)
-            pts = [type("P", (), {"x": start[0], "y": start[1]})()]
-            for _ in range(95):
-                pts.append(tr.step(target, 0.008, drift=drift))
-            s.path(pts, col, 1.6)
+    for k, (prof, col, w, dash) in enumerate([("robotic", GRAY, 1.1, "4 4"),
+                                              ("natural", INK, 1.8, ""),
+                                              ("fast", RED, 1.6, "")]):
+        tr = Tracker(a1, prof, seed=42 + k)
+        bx, by = b1
+        pts = [type("P", (), {"x": a1[0], "y": a1[1]})()]
+        for step in range(1, 105):
+            if step < 25:
+                pts.append(tr.step((bx, by), dt, drift=(0.0, 0.0)))
+            else:
+                bx += 340.0 * dt
+                pts.append(tr.step((bx, by), dt, drift=(0.0, 165.0)))
+        s.path(pts, col, w, dash=dash)
+        if prof != "robotic":
             s.path(pts[::4], col, 0, dots=1.4)
 
-    s.text(24, 540, "preto: natural · vermelho: fast · tracejado: robótico · azul: ponto do alvo sem RCS · pontos = amostras no tempo", 13)
+    s.dot(*a1, 5, INK)
+    s.text(a1[0], a1[1] + 18, "A", 13, INK, True, "middle")
+    s.dot(*b1, 6, "#2a9d4a", ring=True)
+    s.text(b1[0] - 12, b1[1] - 8, "B", 13, "#2a9d4a", True, "middle")
+    s.dot(*bf1, 6, "#2a9d4a", ring=True)
+    s.text(bf1[0] + 16, bf1[1] + 4, "Bf (inimigo)", 12, "#2a9d4a", True)
+    s.text(755, 252, "Move (→) + RCS (↓) simultâneos", 12, INK, True)
+
+    # Caso 2 (baixo direito): já atirando desde o ponto A enquanto o alvo anda de B para Bf
+    s.text(520, 315, "b) Já atirando desde A enquanto o alvo se move (B → Bf)", 12, "#555", True)
+    a2 = (530.0, 385.0)
+    b2 = (630.0, 345.0)
+    bf2 = (b2[0] + 310.0 * dt * 95, b2[1])
+    s.path([type("P", (), {"x": b2[0], "y": b2[1]})(),
+            type("P", (), {"x": bf2[0], "y": bf2[1]})()], "#2a9d4a", 2.0, dash="5 4")
+
+    for k, (prof, col, w, dash) in enumerate([("robotic", GRAY, 1.1, "4 4"),
+                                              ("natural", INK, 1.8, ""),
+                                              ("fast", RED, 1.6, "")]):
+        tr = Tracker(a2, prof, seed=77 + k)
+        bx, by = b2
+        pts = [type("P", (), {"x": a2[0], "y": a2[1]})()]
+        for step in range(1, 96):
+            bx += 310.0 * dt
+            pts.append(tr.step((bx, by), dt, drift=(0.0, 155.0)))
+        s.path(pts, col, w, dash=dash)
+        if prof != "robotic":
+            s.path(pts[::4], col, 0, dots=1.4)
+
+    s.dot(*a2, 5, INK)
+    s.text(a2[0], a2[1] + 18, "A", 13, INK, True, "middle")
+    s.dot(*b2, 6, "#2a9d4a", ring=True)
+    s.text(b2[0], b2[1] - 10, "B", 13, "#2a9d4a", True, "middle")
+    s.dot(*bf2, 6, "#2a9d4a", ring=True)
+    s.text(bf2[0] + 14, bf2[1] + 4, "Bf", 12, "#2a9d4a", True)
+    s.text(745, 495, "Puxa A→B já acompanhando Bf (→) + RCS (↓)", 12, INK, True)
+
+    s.text(24, 540, "preto: natural · vermelho: fast · tracejado: robótico · verde: movimento do alvo (B → Bf) · pontos = amostras no tempo", 13)
     s.save("rcs.svg")
 
 
