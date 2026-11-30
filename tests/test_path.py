@@ -202,3 +202,22 @@ def test_tracker_initial_velocity_continuity():
     p_moving = tr_moving.step((400, 0), 0.008)
     assert p_moving.x > p_rest.x + 5.0
     assert p_moving.y < p_rest.y
+
+
+def test_tracker_combined_drift_and_anti_flicker():
+    from mousenoise import HandMonitor, Tracker
+    tr = Tracker((0, 0), "natural", seed=12)
+    total_dx, total_dy = 0, 0
+    for _ in range(100):
+        dx, dy, _ = tr.step_by((200.0 - tr.x, 50.0 - tr.y), 0.008, drift=(0.0, 100.0))
+        total_dx += dx
+        total_dy += dy
+    # O alvo estava em (200, 50) e o drift puxou +100 px/s por 0.8s (+80 px em Y) => total ~ (200, 130)
+    assert abs(total_dx - 200) <= 2
+    assert abs(total_dy - 130) <= 2
+
+    hm = HandMonitor(reference_px_per_sec=1000.0)
+    for i in range(1, 20):
+        hm.observe_position((i * 16.0, 0.0), 0.008)  # 2000 px/s
+    assert hm.velocity()[0] > 1500.0
+    assert hm.speed_multiplier() > 1.3

@@ -235,6 +235,8 @@ class Tracker:
         self.vgy = 0.0
         self.t = 0.0
         self.has_target = False
+        self._dx_drift = 0.0
+        self._dy_drift = 0.0
         self._rx = lround(self.x)
         self._ry = lround(self.y)
 
@@ -264,18 +266,35 @@ class Tracker:
         lead_t = min(0.35, max(0.0, self.lead * (2.0 * self._zeta / wn)))
         return (self.gx + self.vgx * lead_t, self.gy + self.vgy * lead_t)
 
-    def step(self, target: Sequence[float], dt: Optional[float] = None) -> Point:
-        """Avança ``dt`` segundos em direção a ``target`` preservando o movimento."""
+    def step(
+        self,
+        target: Sequence[float],
+        dt: Optional[float] = None,
+        drift: Sequence[float] = (0.0, 0.0),
+    ) -> Point:
+        """Avança ``dt`` segundos em direção a ``target`` preservando o movimento.
+
+        ``drift``: velocidade adicional contínua ``(vx_drift, vy_drift)`` em px/s
+        (ex.: ``(0, 140)`` para arraste contínuo para baixo somado ao movimento até o alvo
+        no mesmo acumulador sub-pixel).
+        """
         p = self.profile
         tx, ty = float(target[0]), float(target[1])
         dt_val = (1.0 / p.sample_rate) if (dt is None or dt <= 0.0) else float(dt)
+        self._dx_drift += float(drift[0]) * dt_val
+        self._dy_drift += float(drift[1]) * dt_val
 
         if not self.has_target:
             self.gx, self.gy = tx, ty
             self.has_target = True
         else:
-            raw_vx = (tx - self.gx) / dt_val
-            raw_vy = (ty - self.gy) / dt_val
+            shift = math.hypot(tx - self.gx, ty - self.gy)
+            # Filtro anti-flickering: amortece micro-oscilações (< 3 px) do detector
+            blend = (shift / 3.0) * (shift / 3.0) if shift < 3.0 else 1.0
+            eff_tx = self.gx + (tx - self.gx) * blend
+            eff_ty = self.gy + (ty - self.gy) * blend
+            raw_vx = (eff_tx - self.gx) / dt_val
+            raw_vy = (eff_ty - self.gy) / dt_val
             raw_spd = math.hypot(raw_vx, raw_vy)
             max_v = 2500.0 * p.speed
             if raw_spd > max_v:
@@ -285,7 +304,7 @@ class Tracker:
             alpha = dt_val / (0.04 + dt_val)
             self.vgx += alpha * (raw_vx - self.vgx)
             self.vgy += alpha * (raw_vy - self.vgy)
-            self.gx, self.gy = tx, ty
+            self.gx, self.gy = eff_tx, eff_ty
 
         k = max(1, int(math.ceil(dt_val * p.sample_rate - 1e-9)))
         h = dt_val / k
@@ -330,30 +349,43 @@ class Tracker:
         spd = math.hypot(self.vx, self.vy)
         dist = math.hypot(self.gx - self.x, self.gy - self.y)
         v_targ = math.hypot(self.vgx, self.vgy)
-        if dist < 0.5 and spd < 5.0 and v_targ < 5.0:
+        drift_spd = math.hypot(float(drift[0]), float(drift[1]))
+        if dist < 0.5 and spd < 5.0 and v_targ < 5.0 and drift_spd == 0.0:
             self.x, self.y = self.gx, self.gy
             self.vx, self.vy = 0.0, 0.0
-            return Point(self.gx, self.gy, self.t)
+            return Point(self.gx + self._dx_drift, self.gy + self._dy_drift, self.t)
 
-        act = min(1.0, spd / 80.0)
+        # Fade suave do tremor perto do alvo para evitar flickering de +-1 px na parada
+        dist_fade = min(1.0, dist / max(1.0, p.target_width * 0.5))
+        act = min(1.0, (spd * dist_fade + drift_spd * 0.5) / 80.0)
         tf_trem = p.tremor_px * act
         return Point(
-            self.x + tf_trem * self._n_tx(self.t * 12.0),
-            self.y + tf_trem * self._n_ty(self.t * 12.0),
+            self.x + self._dx_drift + tf_trem * self._n_tx(self.t * 12.0),
+            self.y + self._dy_drift + tf_trem * self._n_ty(self.t * 12.0),
             self.t,
         )
 
-    def step_delta(self, target: Sequence[float], dt: Optional[float] = None) -> tuple[int, int, float]:
+    def step_delta(
+        self,
+        target: Sequence[float],
+        dt: Optional[float] = None,
+        drift: Sequence[float] = (0.0, 0.0),
+    ) -> tuple[int, int, float]:
         """Avança ``dt`` segundos e retorna o delta inteiro ``(dx, dy, t)`` acumulando sub-pixels."""
-        pt = self.step(target, dt)
+        pt = self.step(target, dt, drift=drift)
         nx, ny = lround(pt.x), lround(pt.y)
         dx, dy = nx - self._rx, ny - self._ry
         self._rx, self._ry = nx, ny
         return (dx, dy, pt.t)
 
-    def step_by(self, offset: Sequence[float], dt: Optional[float] = None) -> tuple[int, int, float]:
+    def step_by(
+        self,
+        offset: Sequence[float],
+        dt: Optional[float] = None,
+        drift: Sequence[float] = (0.0, 0.0),
+    ) -> tuple[int, int, float]:
         """Avança ``dt`` segundos usando o deslocamento ``(ox, oy)`` do alvo relativo ao cursor."""
-        return self.step_delta((self.x + float(offset[0]), self.y + float(offset[1])), dt)
+        return self.step_delta((self.x + float(offset[0]), self.y + float(offset[1])), dt, drift=drift)
 
     def settled(self, tol_px: float = 1.0, tol_vel: float = 15.0) -> bool:
         """Retorna ``True`` quando o cursor alcançou o alvo e ambos estabilizaram."""
@@ -363,3 +395,46 @@ class Tracker:
             and math.hypot(self.vx, self.vy) <= tol_vel
             and math.hypot(self.vgx, self.vgy) <= tol_vel
         )
+
+
+class HandMonitor:
+    """Mede a velocidade instantânea e o ritmo médio (``speed``) do mouse do usuário.
+
+    Permite iniciar o :class:`Tracker` com a mesma velocidade e ritmo em que a mão
+    do usuário já estava se movendo antes da ativação.
+    """
+
+    def __init__(self, reference_px_per_sec: float = 1200.0):
+        self.reference_px_per_sec = max(1.0, float(reference_px_per_sec))
+        self.vx = 0.0
+        self.vy = 0.0
+        self.avg_speed_px = self.reference_px_per_sec
+        self._last_pos: Optional[tuple[float, float]] = None
+
+    def observe_delta(self, dx: float, dy: float, dt: float) -> None:
+        """Registra um deslocamento ``(dx, dy)`` ocorrido em ``dt`` segundos."""
+        if dt <= 0.0:
+            return
+        inst_vx = float(dx) / dt
+        inst_vy = float(dy) / dt
+        alpha = dt / (0.03 + dt)
+        self.vx += alpha * (inst_vx - self.vx)
+        self.vy += alpha * (inst_vy - self.vy)
+        spd = math.hypot(self.vx, self.vy)
+        if spd > 80.0:
+            self.avg_speed_px += 0.15 * (spd - self.avg_speed_px)
+
+    def observe_position(self, pos: Sequence[float], dt: float) -> None:
+        """Registra a posição atual ``(x, y)`` após ``dt`` segundos."""
+        px, py = float(pos[0]), float(pos[1])
+        if self._last_pos is not None:
+            self.observe_delta(px - self._last_pos[0], py - self._last_pos[1], dt)
+        self._last_pos = (px, py)
+
+    def velocity(self) -> tuple[float, float]:
+        """Velocidade instantânea filtrada ``(vx, vy)`` para passar em ``initial_velocity``."""
+        return (self.vx, self.vy)
+
+    def speed_multiplier(self, min_speed: float = 0.5, max_speed: float = 3.0) -> float:
+        """Multiplicador ``speed`` estimado para igualar a velocidade do usuário."""
+        return min(max_speed, max(min_speed, self.avg_speed_px / self.reference_px_per_sec))

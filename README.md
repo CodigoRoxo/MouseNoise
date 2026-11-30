@@ -60,6 +60,22 @@ mouse.move_to(800, 400);
 mouse.drag_to(1200, 420);
 ```
 
+## Guia rápido por caso de uso (Qual função usar?)
+
+Você **não precisa** saber largura ou altura (`w, h`) do alvo para usar o MouseNoise — `target_width` é 100% opcional (padrão `20 px`). Se você só tem **um ponto `(x, y)`** ou **um deslocamento `(dx, dy)`** (ex.: um ponto específico do alvo como cabeça/peito, ou um ícone), basta passar o ponto:
+
+| Caso de uso | Função recomendada | Como funciona |
+|---|---|---|
+| **1. Automação 2D (ir do cursor atual até um ponto fixo `(x, y)`)** | `mouse.move_to(x, y)` | Calcula a curva inteira e move o cursor da tela até `(x, y)`. |
+| **2. Câmera 3D / Raw Input (puxada única até um deslocamento `(dx, dy)`)** | `mouse.move_by(dx, dy)` *(com `relative=True`)* | Envia deltas inteiros `(dx, dy)` cuja soma chega exatamente ao ponto B, sem flickering no final. |
+| **3. Alvo em movimento / botão segurado (ponto `(dx, dy)` relativo ao centro da câmera 3D)** | `tracker.step_by({dx, dy}, dt)` | Passo a passo por frame: preserva velocidade, prevê ponto futuro, faz vento 2D + voltinha na chegada e não treme quando chega no ponto. |
+| **4. Puxar pro ponto B + arraste pra baixo (RCS/drift) AO MESMO TEMPO** | `tracker.step_by({dx, dy}, dt, /*drift=*/{0, vel_y})` | Soma o puxo até o alvo com o arraste contínuo para baixo **no mesmo acumulador sub-pixel** e mesmo vento 2D. |
+| **5. Só o arraste contínuo pra baixo humanizado (sem alvo)** | `tracker.step_by({0, 0}, dt, /*drift=*/{0, vel_y})` | Desce na velocidade `vel_y` (px/s) com micro-oscilação lateral humana e tremor contínuo. |
+| **6. Botão/caixa onde você também tem `(w, h)`** | `mouse.move_to(cx, cy, target_width=min(w, h))` | Ajusta automaticamente a velocidade pela Lei de Fitts (alvos menores = aproximação mais cuidadosa). |
+
+> **Por que o MouseNoise não dá *flickering* (aqueles "pulinhos" no final) como suavizações baseadas em `steps`?**
+> Suavizações comuns dividem `(alvo - atual) / steps` em inteiros a cada frame: quando faltam poucos pixels, a divisão trunca ou oscila `+1 / -1 px` em cima do ponto final. O `MouseNoise` integra velocidade contínua em ponto flutuante (`double`), acumula sub-pixels via `lround`, **suaviza o tremor proporcionalmente à distância na chegada** (`dist_fade`) e possui **filtro anti-flickering** para micro-ruídos (`< 2 px`) da detecção.
+
 ## Mover até um elemento encontrado na tela
 
 ```python
@@ -154,13 +170,30 @@ Internamente, `step_by({offset_x, offset_y})` faz `step_delta({tr.x + offset_x, 
 
 Como o movimento gerado não vem da mão física do usuário, existem 3 ajustes para evitar qualquer contraste brusco de velocidade entre o movimento manual anterior e o início do `MouseNoise`:
 
-1. **Herdar a velocidade em que a mão já estava (`initial_velocity`)**:
-   Se o usuário já estava movendo o mouse físico a `1500 px/s` no instante em que apertou o botão, começar o `Tracker` com velocidade `(0, 0)` causaria uma "freada" artificial nos primeiros milissegundos. Passe a velocidade recente do mouse em `initial_velocity`:
+1. **Herdar a velocidade em que a mão já estava (`HandMonitor` + `initial_velocity`)**:
+   Se o usuário já estava movendo o mouse físico a `1500 px/s` no instante em que apertou o botão, começar o `Tracker` com velocidade `(0, 0)` causaria uma "freada" artificial nos primeiros milissegundos. Use `HandMonitor` para medir a velocidade e o ritmo (`speed`) da mão do player e passe em `initial_velocity`:
    ```python
-   tracker = Tracker(start=(0, 0), profile="natural", initial_velocity=(vel_mao_x, vel_mao_y))
+   from mousenoise import HandMonitor, Tracker
+
+   hand = HandMonitor()
+   # enquanto o botão NÃO está pressionado, alimente com a posição/delta do mouse do usuário:
+   hand.observe_position((mouse_x, mouse_y), dt=0.008)
+
+   # quando o botão for pressionado, o Tracker herda a velocidade e o speed reais do player:
+   tracker = Tracker(
+       start=(0, 0),
+       profile="natural",
+       speed=hand.speed_multiplier(),
+       initial_velocity=hand.velocity(),
+   )
    ```
    ```cpp
-   mousenoise::Tracker tr({0, 0}, mousenoise::profiles::natural(), seed, /*lead=*/1.0, {vel_mao_x, vel_mao_y});
+   mousenoise::HandMonitor hand;
+   hand.observe_position(mouse.position(), 0.008);
+
+   mousenoise::Profile p = mousenoise::profiles::natural();
+   p.speed = hand.speed_multiplier();
+   mousenoise::Tracker tr({0, 0}, p, mousenoise::random_seed(), /*lead=*/1.0, hand.velocity());
    ```
 2. **Ritmo do usuário (`speed`)**:
    A velocidade do puxo segue a Lei de Fitts ($T = (a + b \log_2(D/W + 1)) / \text{speed}$): longe do alvo o puxo acelera rápido e perto do alvo freia suavemente. Se o usuário tem a mão naturalmente rápida, aumente `speed` (ex.: `speed = 1.4` a `2.0`) ou use o perfil `fast`.
@@ -171,18 +204,16 @@ Como o movimento gerado não vem da mão física do usuário, existem 3 ajustes 
 
 ## Arraste contínuo para baixo (compensação / drift) + movimento até o alvo
 
-Para gerar um arraste humanizado contínuo para baixo (ou seguindo uma curva no tempo `(curva_x(t), curva_y(t))`) sem descer em linha reta robótica (`dx = 0`), basta avançar o ponto-guia do `Tracker` a cada tick — e, se quiser combinar com o movimento até o alvo no mesmo frame, somar os deltas antes de enviar um único `SendInput`:
+O próprio `Tracker` aceita um vetor `drift = (vx_drift, vy_drift)` em `px/s` direto no `step`, `step_delta` e `step_by`. Isso permite puxar para o ponto B **e** puxar para baixo ao mesmo tempo compartilhando **o mesmo acumulador sub-pixel** e o mesmo vento 2D:
 
 ```cpp
-// 1) Deltas em direção ao alvo
-auto d_alvo = tr_alvo.step_by({offset_x, offset_y}, dt);
+// 1) Puxa até o ponto B (offset_x, offset_y) E puxa para baixo (140 px/s) ao mesmo tempo!
+auto d = tr.step_by({offset_x, offset_y}, 0.008, /*drift=*/{0.0, 140.0});
+enviar_mouse_relativo(d.dx, d.dy);
+mousenoise::precise_sleep(0.008);  // sleep de alta precisão (sem o salto de 15.6 ms do Windows)
 
-// 2) Deltas do arraste contínuo para baixo com vento 2D e tremor lateral
-alvo_arraste_y += velocidade_descida * dt;
-auto d_arraste = tr_arraste.step_delta({0.0, alvo_arraste_y}, dt);
-
-// 3) Envia um único movimento combinado no frame
-enviar_mouse_relativo(d_alvo.dx + d_arraste.dx, d_alvo.dy + d_arraste.dy);
+// 2) Ou, se quiser APENAS o arraste humanizado para baixo (sem alvo):
+auto d_rcs = tr.step_by({0.0, 0.0}, 0.008, /*drift=*/{0.0, 140.0});
 ```
 
 ## Só os pontos, para qualquer API

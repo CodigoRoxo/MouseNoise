@@ -3,7 +3,9 @@
 ## [Unreleased]
 
 ### Adicionado
-- **`Tracker` para alvos em movimento (Python e C++17, SPEC §3.3)**: controlador em malha fechada que preserva o vetor velocidade instantânea `(vx, vy)` quando o alvo muda de posição e projeta o ponto futuro `(aim_x, aim_y)` a partir da velocidade estimada `(vgx, vgy)` do alvo, mantendo Lei de Fitts, arco natural, wobble (Perlin 1D), tremor e determinismo por seed entre linguagens.
+- **`Tracker` para alvos em movimento (Python e C++17, SPEC §3.3)**: controlador em malha fechada que preserva o vetor velocidade instantânea `(vx, vy)` quando o alvo muda de posição, aplica vento 2D + voltinha na chegada, filtro anti-flickering (`< 2 px`), `initial_velocity` e projeta o ponto futuro `(aim_x, aim_y)` a partir da velocidade estimada `(vgx, vgy)` do alvo.
+- **Arraste combinado (`drift`) nativo no `Tracker`**: parâmetro `drift = (vx_drift, vy_drift)` em `step()`, `step_delta()` e `step_by()` para somar puxo até o ponto B + arraste contínuo para baixo no mesmo acumulador sub-pixel.
+- **`HandMonitor` (Python e C++17) e `precise_sleep` (C++17)**: medição automática da velocidade instantânea e multiplicador `speed` da mão do usuário, além de espera híbrida sub-milissegundo sem o salto de `15.6 ms` do timer padrão do Windows.
 - **Modos absoluto, delta e offset relativo ao cursor no `Tracker`**: `step()`, `step_delta()`, `step_by()`, `predicted_target()` e `settled()`, além dos atalhos de alto nível `Mouse.tracker()`, `Mouse.follow()` e `Mouse.follow_by()` em Python e C++.
 - **Visualização `docs/tracking.svg`**: gerada via `python/examples/visualize.py`.
 

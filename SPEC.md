@@ -159,12 +159,16 @@ construtor(start, p, seed, lead=1.0, initial_velocity=(0, 0)):
 
 wn(D) = 5.8 / clamp((a + b·log2(D/W + 1)) / speed, min_duration, max_duration)
 
-step(target, dt = 1/rate):
+step(target, dt = 1/rate, drift = (0, 0)):
+  dx_drift += drift.x · dt;  dy_drift += drift.y · dt
   se não has_target: gx, gy = target; has_target = verdadeiro
   senão:
-    raw_v = (target - (gx, gy)) / dt, limitado em módulo a 2500·speed
+    shift = |target - (gx, gy)|
+    blend = (shift / 3)² se shift < 3 senão 1
+    eff_t = (gx, gy) + (target - (gx, gy)) · blend
+    raw_v = (eff_t - (gx, gy)) / dt, limitado em módulo a 2500·speed
     alpha = dt / (0.04 + dt)
-    vg += alpha · (raw_v - vg);  gx, gy = target
+    vg += alpha · (raw_v - vg);  gx, gy = eff_t
   k = max(1, ceil(dt · rate - 1e-9));  h = dt / k
   repete k vezes:
     t += h;  d = g - (x, y);  D = |d|;  w = wn(D)
@@ -178,17 +182,18 @@ step(target, dt = 1/rate):
     lat = w · spd · q · (arc_bias + wobble · 3 · n_wob(t · wobble_frequency))
     lon = w · spd · q · (wobble · 1.5 · n_tx(t · wobble_frequency + 17))
     v += (acc + perp · lat + u · lon) · h;  (x, y) += v · h
-  se |g - (x,y)| < 0.5 E |v| < 5 E |vg| < 5:
-    (x, y) = g;  v = (0, 0);  retorna (g, t)
-  act = min(1, |v| / 80)
-  retorna ((x, y) + tremor_px · act · (n_tx(12t), n_ty(12t)), t)
+  se |g - (x,y)| < 0.5 E |v| < 5 E |vg| < 5 E |drift| == 0:
+    (x, y) = g;  v = (0, 0);  retorna (g + (dx_drift, dy_drift), t)
+  dist_fade = min(1, |g - (x,y)| / max(1, 0.5·W))
+  act = min(1, (|v| · dist_fade + 0.5 · |drift|) / 80)
+  retorna ((x, y) + (dx_drift, dy_drift) + tremor_px · act · (n_tx(12t), n_ty(12t)), t)
 
-step_delta(target, dt):
-  pt = step(target, dt);  nx, ny = lround(pt.x), lround(pt.y)
+step_delta(target, dt, drift = (0, 0)):
+  pt = step(target, dt, drift);  nx, ny = lround(pt.x), lround(pt.y)
   emite (nx - rx, ny - ry, pt.t);  rx, ry = nx, ny
 
-step_by(offset, dt):
-  retorna step_delta((x + offset.x, y + offset.y), dt)
+step_by(offset, dt, drift = (0, 0)):
+  retorna step_delta((x + offset.x, y + offset.y), dt, drift)
 ```
 
 ## 4. Por que cada etapa existe

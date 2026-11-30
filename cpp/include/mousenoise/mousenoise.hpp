@@ -315,14 +315,21 @@ public:
         return {gx + vgx * lead_t, gy + vgy * lead_t};
     }
 
-    Point step(Vec2 target, double dt = 0.0) {
+    Point step(Vec2 target, double dt = 0.0, Vec2 drift = {0.0, 0.0}) {
         double dt_val = (dt <= 0.0) ? (1.0 / profile.sample_rate) : dt;
+        dx_drift_ += drift.x * dt_val;
+        dy_drift_ += drift.y * dt_val;
+
         if (!has_target) {
             gx = target.x; gy = target.y;
             has_target = true;
         } else {
-            double raw_vx = (target.x - gx) / dt_val;
-            double raw_vy = (target.y - gy) / dt_val;
+            double shift = std::hypot(target.x - gx, target.y - gy);
+            double blend = (shift < 3.0) ? (shift / 3.0) * (shift / 3.0) : 1.0;
+            double eff_tx = gx + (target.x - gx) * blend;
+            double eff_ty = gy + (target.y - gy) * blend;
+            double raw_vx = (eff_tx - gx) / dt_val;
+            double raw_vy = (eff_ty - gy) / dt_val;
             double raw_spd = std::hypot(raw_vx, raw_vy);
             double max_v = 2500.0 * profile.speed;
             if (raw_spd > max_v) {
@@ -332,7 +339,7 @@ public:
             double alpha = dt_val / (0.04 + dt_val);
             vgx += alpha * (raw_vx - vgx);
             vgy += alpha * (raw_vy - vgy);
-            gx = target.x; gy = target.y;
+            gx = eff_tx; gy = eff_ty;
         }
 
         int k = (std::max)(1, static_cast<int>(std::ceil(dt_val * profile.sample_rate - 1e-9)));
@@ -374,25 +381,28 @@ public:
         double spd = std::hypot(vx, vy);
         double dist = std::hypot(gx - x, gy - y);
         double v_targ = std::hypot(vgx, vgy);
-        if (dist < 0.5 && spd < 5.0 && v_targ < 5.0) {
+        double drift_spd = std::hypot(drift.x, drift.y);
+        if (dist < 0.5 && spd < 5.0 && v_targ < 5.0 && drift_spd == 0.0) {
             x = gx; y = gy; vx = 0.0; vy = 0.0;
-            return {gx, gy, t};
+            return {gx + dx_drift_, gy + dy_drift_, t};
         }
-        double act = (std::min)(1.0, spd / 80.0);
+        double dist_fade = (std::min)(1.0, dist / (std::max)(1.0, profile.target_width * 0.5));
+        double act = (std::min)(1.0, (spd * dist_fade + drift_spd * 0.5) / 80.0);
         double tf_trem = profile.tremor_px * act;
-        return {x + tf_trem * n_tx_(t * 12.0), y + tf_trem * n_ty_(t * 12.0), t};
+        return {x + dx_drift_ + tf_trem * n_tx_(t * 12.0),
+                y + dy_drift_ + tf_trem * n_ty_(t * 12.0), t};
     }
 
-    Delta step_delta(Vec2 target, double dt = 0.0) {
-        Point pt = step(target, dt);
+    Delta step_delta(Vec2 target, double dt = 0.0, Vec2 drift = {0.0, 0.0}) {
+        Point pt = step(target, dt, drift);
         long nx = std::lround(pt.x), ny = std::lround(pt.y);
         int dx = static_cast<int>(nx - rx_), dy = static_cast<int>(ny - ry_);
         rx_ = nx; ry_ = ny;
         return {dx, dy, pt.t};
     }
 
-    Delta step_by(Vec2 offset, double dt = 0.0) {
-        return step_delta({x + offset.x, y + offset.y}, dt);
+    Delta step_by(Vec2 offset, double dt = 0.0, Vec2 drift = {0.0, 0.0}) {
+        return step_delta({x + offset.x, y + offset.y}, dt, drift);
     }
 
     bool settled(double tol_px = 1.0, double tol_vel = 15.0) const {
@@ -417,10 +427,68 @@ private:
     }
 
     long rx_ = 0, ry_ = 0;
+    double dx_drift_ = 0.0, dy_drift_ = 0.0;
     Rng rng_;
     Noise1D n_wob_, n_tx_, n_ty_;
     double arc_bias_ = 0.0, zeta_ = 1.0, hook_px_ = 0.0;
 };
+
+// Mede a velocidade instantânea e o ritmo médio (`speed`) da mão do usuário.
+class HandMonitor {
+public:
+    explicit HandMonitor(double reference_px_per_sec = 1200.0)
+        : ref_spd_((std::max)(1.0, reference_px_per_sec)), avg_spd_(ref_spd_) {}
+
+    void observe_delta(double dx, double dy, double dt) {
+        if (dt <= 0.0) return;
+        double inst_vx = dx / dt, inst_vy = dy / dt;
+        double alpha = dt / (0.03 + dt);
+        vx += alpha * (inst_vx - vx);
+        vy += alpha * (inst_vy - vy);
+        double spd = std::hypot(vx, vy);
+        if (spd > 80.0) avg_spd_ += 0.15 * (spd - avg_spd_);
+    }
+
+    void observe_position(Vec2 pos, double dt) {
+        if (has_last_) observe_delta(pos.x - last_.x, pos.y - last_.y, dt);
+        last_ = pos;
+        has_last_ = true;
+    }
+
+    Vec2 velocity() const { return {vx, vy}; }
+
+    double speed_multiplier(double min_speed = 0.5, double max_speed = 3.0) const {
+        return (std::min)(max_speed, (std::max)(min_speed, avg_spd_ / ref_spd_));
+    }
+
+    double vx = 0.0, vy = 0.0;
+
+private:
+    double ref_spd_, avg_spd_;
+    Vec2 last_{0.0, 0.0};
+    bool has_last_ = false;
+};
+
+// Espera híbrida de alta precisão (evita o quantum de 15.6 ms do sleep padrão do Windows).
+inline void precise_sleep_until(std::chrono::steady_clock::time_point due) {
+    using clock = std::chrono::steady_clock;
+    auto now = clock::now();
+    if (due <= now) return;
+    auto rem = due - now;
+    if (rem > std::chrono::milliseconds(2)) {
+        std::this_thread::sleep_for(rem - std::chrono::milliseconds(2));
+    }
+    while (clock::now() < due) {
+        std::this_thread::yield();
+    }
+}
+
+inline void precise_sleep(double seconds) {
+    if (seconds <= 0.0) return;
+    using clock = std::chrono::steady_clock;
+    precise_sleep_until(
+        clock::now() + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(seconds)));
+}
 
 // ---------------------------------------------------------------- Playback
 using MoveFn = std::function<void(int x, int y)>;
@@ -432,7 +500,7 @@ inline void play(const std::vector<Point>& path, const MoveFn& move) {
     int lx = INT32_MIN, ly = INT32_MIN;
     for (const auto& pt : path) {
         auto due = t0 + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(pt.t));
-        std::this_thread::sleep_until(due);
+        precise_sleep_until(due);
         int x = static_cast<int>(std::lround(pt.x)), y = static_cast<int>(std::lround(pt.y));
         if (x != lx || y != ly) { move(x, y); lx = x; ly = y; }
     }
@@ -443,7 +511,7 @@ inline void play_relative(const std::vector<Point>& path, const MoveFn& move_rel
     using clock = std::chrono::steady_clock;
     auto t0 = clock::now();
     for (const auto& d : to_deltas(path)) {
-        std::this_thread::sleep_until(
+        precise_sleep_until(
             t0 + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(d.t)));
         move_rel(d.dx, d.dy);
     }
