@@ -38,6 +38,8 @@ You say **where** the mouse should end up and MouseNoise takes care of **how**: 
 
 </details>
 
+**Jump to:** [Installation](#installation) · [Quick start](#quick-start) · [I want to…](#i-want-to) · [Styles](#choosing-the-movement-style) · [Speed](#fast-without-looking-robotic) · [Maximum realism](#recipe-as-realistic-as-possible) · [Settings](#most-useful-settings) · [Browser](#browser-playwright) · [Limitations](#known-limitations)
+
 ## Installation
 
 ### Python (3.8 or newer)
@@ -117,6 +119,22 @@ All of them accept these two options, plus `profile` and loose fields ([styles](
 | `speed` | Multiplier: `2.0` takes half the time, `0.5` twice as long (always between the profile's `min_duration` and `max_duration`, 0.08 s and 2.5 s by default). |
 
 In the constructor, `seed=42` always repeats the same movements, which is handy in tests.
+
+## I want to…
+
+| I want to… | Use |
+|---|---|
+| Just move, with no setup | `mouse.move_to(x, y)` |
+| Move fast, almost straight | `mouse.move_to(x, y, speed=2)` |
+| Go as fast as possible, still natural | `mouse.move_to(x, y, profile="fast", speed=2.5)` |
+| Move slowly, with more noise | `mouse.move_to(x, y, speed=0.5)` |
+| Hit a small target carefully | `mouse.click(x, y, profile="precise", target_width=12)` |
+| Avoid clicking the exact same pixel | `mouse.click(x, y, target_width=40, end_spread=0.7)` |
+| Use a style for one part of the code | `with mouse.using("precise"):` |
+| Change the style while the program runs | `mouse.profile = "fast"` |
+| Never go past the target | `mouse.move_to(x, y, overshoot_chance=0)` |
+| A straight line, no humanization | `mouse.move_to(x, y, profile="robotic")` |
+| Get the points only, without moving | `mouse.path_to(x, y)` or `generate_path(a, b)` |
 
 ## Choosing the movement style
 
@@ -198,6 +216,10 @@ Use `speed`. It does more than shorten the time: it also changes the shape of th
 mouse.move_to(800, 400, speed=2)                       # quick and almost straight
 mouse.move_to(800, 400, profile="fast", speed=2.5)     # very quick, still speeds up and slows down
 mouse.move_to(800, 400, speed=0.5)                     # slow, with more noise
+```
+```cpp
+mousenoise::Mouse mouse;
+mouse.move_to(800, 400, /*target_width=*/0, /*speed=*/2.0);   // 0 = uses the profile's target_width
 ```
 
 | `speed` (`natural`, 800 px) | Time | Average deviation from the straight line |
