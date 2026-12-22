@@ -1,0 +1,37 @@
+# Separado de tests.yml: o GitHub às vezes não tem máquina macOS livre e cancela o
+# trabalho, o que deixaria o selo do README vermelho sem nenhum teste ter falhado.
+name: tests (macOS)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: macos-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: macOS / Python 3.14
+    runs-on: macos-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.14"
+      - name: Compila o C++
+        run: |
+          cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release
+          cmake --build cpp/build --config Release
+      - name: Testes C++
+        run: ctest --test-dir cpp/build -C Release --output-on-failure
+      - name: Instala o pacote e testa (com paridade Python/C++)
+        run: |
+          python -m pip install ./python pytest
+          python -m pytest tests -q -rs
