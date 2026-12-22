@@ -17,6 +17,7 @@ class Profile:
     sample_rate: float = 125.0
     timing_jitter: float = 0.15
     speed: float = 1.0
+    speed_straightness: float = 0.7  # quanto a velocidade endireita o caminho (0 = só muda o tempo)
 
     # Forma
     arc_strength: float = 0.12
@@ -69,9 +70,9 @@ PROFILES: dict[str, Profile] = {
         click_pause_min=0.08, click_pause_max=0.22,
     ),
     "fast": Profile(
-        fitts_a=0.05, fitts_b=0.14, arc_strength=0.16, wobble=0.03, peak_velocity_at=0.38,
-        overshoot_chance=0.4, overshoot_min_px=8.0, overshoot_max_px=25.0, undershoot_chance=0.2,
-        hook_chance=0.8, hook_min_px=3.0, hook_max_px=12.0,
+        fitts_a=0.05, fitts_b=0.14, arc_strength=0.07, wobble=0.015, peak_velocity_at=0.38,
+        overshoot_chance=0.4, overshoot_min_px=5.0, overshoot_max_px=16.0, undershoot_chance=0.2,
+        hook_chance=0.5, hook_min_px=2.0, hook_max_px=6.0,
         click_pause_min=0.01, click_pause_max=0.06, click_hold_min=0.05, click_hold_max=0.09,
     ),
     "lazy": Profile(

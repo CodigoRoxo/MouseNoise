@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.4.0] - 2026-12-22
+
+- **A velocidade muda o caminho**: com `speed` alto, a trajetória fica mais reta e limpa; com `speed` baixo, mais ondulada e trêmula. Antes o `speed` só mudava o tempo. O novo campo `speed_straightness` controla a intensidade (`0` volta ao comportamento antigo).
+- **`fast` mais reto**: menos curva, ondulação e gancho no final. Antes era o estilo que mais curvava.
+- **Correção sem quina**: ao errar o alvo e corrigir, os dois movimentos agora se emendam numa curva, em vez de parar e virar.
+- A mesma seed gera trajetórias diferentes das versões anteriores.
+
 ## [0.3.0] - 2026-12-22
 
 ### Movimento mais humano

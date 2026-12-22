@@ -54,6 +54,7 @@ Campos e padrões (perfil `natural`) — idênticos em todas as linguagens:
 | sample_rate | 125 | Hz |
 | timing_jitter | 0.15 | variação no intervalo entre amostras |
 | speed | 1.0 | multiplicador de velocidade (divide a duração antes do clamp) |
+| speed_straightness | 0.7 | quanto a velocidade endireita o caminho; 0 = `speed` só muda o tempo (§3.0) |
 | arc_strength | 0.12 | curvatura (fração da distância) |
 | arc_same_side | 0.8 | prob. dos 2 pontos de controle curvarem pro mesmo lado |
 | wobble / wobble_max_px / wobble_frequency | 0.025 / 18 / 2.5 | ondulação orgânica |
@@ -72,12 +73,24 @@ Presets: `natural`, `precise`, `fast`, `lazy`, `robotic` (ver implementações).
 Invariantes obrigatórios em `generate_path`: `speed > 0`, `sample_rate > 0`,
 `target_width > 0`, `min_duration > 0`, `max_duration >= min_duration` e
 `0 <= timing_jitter < 1`, `0 <= undershoot_min <= undershoot_max < 1`,
-`0 <= end_spread <= 1` e tempos de clique `>= 0`. Todos os campos do perfil e as coordenadas de `start` e
+`0 <= end_spread <= 1` `speed_straightness >= 0` e tempos de clique `>= 0`. Todos os campos do perfil e as coordenadas de `start` e
 `end` devem ser finitos (sem NaN/infinito). `settle_time` soma ao tempo total,
 além de `max_duration`.
 
 ## 3. generate_path(start, end, profile, seed)
 
+### 3.0 Velocidade e formato
+Antes de tudo, o perfil é ajustado pela velocidade (não consome RNG). Rápido fica
+mais reto e limpo; devagar, com mais ondulação e tremor:
+```
+g = min(2, speed^(-speed_straightness))        # speed 1 → 1; speed 2 → 0,62; speed 0.5 → 1,62
+arc_strength, hook_min_px, hook_max_px  *= min(1, g)
+wobble, wobble_max_px                   *= g
+wobble_frequency, tremor_px             *= max(1, g)
+```
+O `Tracker` (§3.3) não aplica este ajuste.
+
+### Algoritmo
 ```
 D = |end - start|;  se D < 0.5: retorna [(end, t=0)]
 rng = Rng(seed)
@@ -94,12 +107,14 @@ se D >= overshoot_min_distance:
     senão, se rng.chance(undershoot_chance): amt = -D · rng.uniform(un_min, un_max)
 
 se amt ≠ 0:
-    side = rng.uniform(-0.5, 0.5) · amt
+    w    = 0.5 se amt > 0, senão 0.25
+    side = rng.uniform(-w, w) · amt
     aim  = end + u·amt + perp(u)·side              perp(u) = (-u.y, u.x)
     pts  = segment(start, aim, dur·0.85, hook=não, escala=1,   t0=0)
     dc   = min(dur·0.15 + 0.06/speed, max_duration - dur·0.85)          # nunca passa de max_duration
-    corr = segment(aim,   end, dc, hook=sim, escala=0.3, t0=último t)
-    pts += corr sem o primeiro ponto
+    lap  = 0.5 · min(dc, dur·0.85)                                # sobreposição dos dois sub-movimentos
+    corr = segment(aim,   end, dc + lap, hook=sim, escala=0.3, t0=último t - lap)
+    pts  = blend(pts, corr)
 senão:
     pts = segment(start, end, dur, hook=sim, escala=1, t0=0)
 
@@ -109,6 +124,11 @@ se settle_time > 0:
     para i = 1..k: t = te + i/rate; ponto (end + tremor·(nx(12t), ny(12t)), t)
     ponto final (end, te + (k+1)/rate)
 ```
+
+`blend(first, second)`: com `aim` = último ponto de `first`, cada ponto de `first`
+com `t > second[0].t` recebe `+ (second interpolado linearmente em t) - aim`. Depois
+entram os pontos de `second` com `t > aim.t + 0.5/rate`, e sempre o último. Assim a
+correção emenda numa curva, sem quina nem parada, e o tempo total não muda.
 
 ### 3.1 segment(a, b, dur, allow_hook, scale, t0)
 ```

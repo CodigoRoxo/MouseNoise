@@ -177,9 +177,31 @@ mouse.set_profile(mousenoise::profiles::lazy());                 // troca a base
 |---|---|---|
 | `natural` (padrão) | Uma pessoa no ritmo do dia a dia | ~1,1 s |
 | `precise` | Cuidadoso, quase reto, para alvos pequenos | ~1,4 s |
-| `fast` | Usuário rápido, mais curvo, passa mais do alvo | ~0,8 s |
+| `fast` | Usuário rápido, caminho mais reto, passa mais do alvo | ~0,8 s |
 | `lazy` | Sem pressa, com mais tremor | ~1,7 s |
 | `robotic` | Linha reta, sem variação | ~1,1 s |
+
+### Rápido sem parecer robô
+
+Use o `speed`. Ele não só encurta o tempo: também muda o desenho do caminho. Quanto mais rápido, mais reto e limpo, com só uma leve irregularidade. Quanto mais devagar, mais ondulação e tremor.
+
+![Caminhos com speed 0.4, 1, 2 e 4](docs/speed.svg)
+
+```python
+mouse.move_to(800, 400, speed=2)                       # rápido e quase reto
+mouse.move_to(800, 400, profile="fast", speed=2.5)     # bem rápido, ainda com aceleração e freada
+mouse.move_to(800, 400, speed=0.5)                     # devagar, com mais ruído
+```
+
+| `speed` (`natural`, 800 px) | Tempo | Desvio médio da reta |
+|---|---|---|
+| `0.5` | 2,2 s | 47 px |
+| `1` | 1,1 s | 43 px |
+| `2` | 0,55 s | 27 px |
+| `3` | 0,37 s | 20 px |
+| `5` | 0,22 s | 14 px |
+
+Estudos mostram que [movimentos mais rápidos são mais suaves](https://www.frontiersin.org/journals/human-neuroscience/articles/10.3389/fnhum.2016.00609/full); o quanto o caminho endireita é uma escolha nossa. Para controlar, use `speed_straightness`: `0` faz o `speed` mudar só o tempo, `0.7` é o padrão e `1.5` deixa quase reto já em `speed=2`.
 
 ### Receita: o mais realista possível
 
@@ -204,14 +226,15 @@ clicar(700, 480, 120, 40)
 
 - **`target_width` é o que mais conta:** é ele que faz um botão grande ser alcançado rápido e um ícone pequeno exigir cuidado.
 - **Com `end_spread`, passe sempre o tamanho real.** O padrão é 20 px, e num alvo menor que isso o clique pode cair fora.
-- **Evite aumentar o `speed`:** com `1.2`, o `natural` já passa do ritmo da maioria das pessoas.
+- **Só aumente o `speed` se precisar:** com `1.2`, o `natural` já passa do ritmo da maioria das pessoas. O caminho se ajusta sozinho à velocidade.
 - **Não exagere no tremor e na curva.** Valores altos parecem mais artificiais, não menos.
 
 ### Ajustes mais úteis
 
 | Campo | O que muda | `natural` |
 |---|---|---|
-| `speed` | Velocidade geral | `1.0` |
+| `speed` | Velocidade geral; também [endireita o caminho](#rápido-sem-parecer-robô) | `1.0` |
+| `speed_straightness` | Quanto a velocidade endireita o caminho | `0.7` |
 | `arc_strength` | Quanto a trajetória curva (`0` = reta) | `0.12` |
 | `wobble` | Ondulação do caminho | `0.025` |
 | `tremor_px` | Tremor da mão, em px | `0.6` |

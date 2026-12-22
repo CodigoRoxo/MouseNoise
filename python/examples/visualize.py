@@ -153,11 +153,26 @@ def velocity():
         s.path(pts, col, 2)
     s.text(x0 + w, y0 + 24, "tempo →", 13, "#666", anchor="end")
     s.text(x0 + 6, y0 - h - 8, "↑ velocidade", 13, "#666")
-    s.text(560, 120, "■ natural", 14, INK, True)
-    s.text(560, 142, "■ fast", 14, RED, True)
-    s.text(560, 164, "■ robotic", 14, "#999", True)
+    s.text(840, 100, "■ natural", 14, INK, True)
+    s.text(840, 122, "■ fast", 14, RED, True)
+    s.text(840, 144, "■ robotic", 14, "#999", True)
     s.text(24, 400, "Acelera rápido e freia devagar (pico antes da metade), com ruído e intervalos irregulares.", 13)
     s.save("velocity.svg")
+
+
+def speed():
+    s = Svg(1000, 560, "A velocidade muda o caminho")
+    s.text(24, 62, "Rápido: mais reto e limpo. Devagar: mais ondulado e trêmulo. Oito movimentos natural em cada linha.", 13)
+    for sp, col, y in [(0.4, "#8a5cd1", 165), (1, INK, 300), (2, BLUE, 415), (4, RED, 505)]:
+        a, b = (190, y), (940, y)
+        runs = [generate_path(a, b, "natural", seed, speed=sp) for seed in range(8)]
+        for pts in runs:
+            s.path(pts, col, 1.2)
+        s.text(24, y - 2, f"speed={sp}", 16, col, True)
+        s.text(24, y + 18, f"~{sum(p[-1].t for p in runs) / len(runs):.2f} s", 13)
+        s.dot(*a, 5, INK)
+        s.dot(*b, 7, INK, ring=True)
+    s.save("speed.svg")
 
 
 def tracking():
@@ -292,4 +307,4 @@ def rcs():
 
 
 if __name__ == "__main__":
-    preview(); variety(); profiles(); hook(); overshoot(); velocity(); tracking(); rcs()
+    preview(); variety(); profiles(); hook(); overshoot(); velocity(); speed(); tracking(); rcs()

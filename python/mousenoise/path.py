@@ -92,6 +92,25 @@ def _segment(a, b, dur, rng: Rng, p: Profile, allow_hook: bool, scale: float, t0
     return out
 
 
+def _blend(first, second, min_gap: float):
+    """Soma o 2º sub-movimento ao 1º no trecho em que se sobrepõem: vira curva, não quina."""
+    aim = first[-1]
+    out = []
+    j = 0
+    for p in first:
+        if p.t <= second[0].t:
+            out.append(p)
+            continue
+        while j < len(second) - 2 and second[j + 1].t < p.t:
+            j += 1
+        a, b = second[j], second[j + 1]
+        k = (p.t - a.t) / (b.t - a.t)
+        out.append(Point(p.x + (a.x + (b.x - a.x) * k - aim.x), p.y + (a.y + (b.y - a.y) * k - aim.y), p.t))
+    out.extend(q for q in second[:-1] if q.t > aim.t + min_gap)
+    out.append(second[-1])
+    return out
+
+
 def _validate_profile(p: Profile) -> None:
     for f in fields(p):
         if not math.isfinite(getattr(p, f.name)):
@@ -108,10 +127,25 @@ def _validate_profile(p: Profile) -> None:
         raise ValueError(f"timing_jitter deve estar em [0, 1), recebido {p.timing_jitter}")
     if not (0.0 <= p.undershoot_min <= p.undershoot_max < 1.0):
         raise ValueError("undershoot_min e undershoot_max devem estar em [0, 1), nessa ordem")
+    if p.speed_straightness < 0.0:
+        raise ValueError(f"speed_straightness não pode ser negativo, recebido {p.speed_straightness}")
     if not (0.0 <= p.end_spread <= 1.0):
         raise ValueError(f"end_spread deve estar em [0, 1], recebido {p.end_spread}")
     if min(p.click_pause_min, p.click_pause_max, p.click_hold_min, p.click_hold_max) < 0.0:
         raise ValueError("os tempos de clique não podem ser negativos")
+
+
+def _shape_for_speed(p: Profile) -> Profile:
+    """Rápido sai mais reto e limpo; devagar, com mais ondulação e tremor (SPEC §3.0)."""
+    if p.speed == 1.0 or p.speed_straightness == 0.0:
+        return p
+    g = min(2.0, p.speed ** -p.speed_straightness)
+    calm, slow = min(1.0, g), max(1.0, g)
+    return p.with_(
+        arc_strength=p.arc_strength * calm, hook_min_px=p.hook_min_px * calm, hook_max_px=p.hook_max_px * calm,
+        wobble=p.wobble * g, wobble_max_px=p.wobble_max_px * g, wobble_frequency=p.wobble_frequency * slow,
+        tremor_px=p.tremor_px * slow,
+    )
 
 
 def generate_path(
@@ -140,6 +174,7 @@ def generate_path(
     if speed is not None:
         p = p.with_(speed=float(speed))
     _validate_profile(p)
+    p = _shape_for_speed(p)
     if seed is None:
         seed = int.from_bytes(os.urandom(8), "little")
     sx, sy = float(start[0]), float(start[1])
@@ -177,12 +212,14 @@ def generate_path(
         elif rng.chance(p.undershoot_chance):
             amt = -dist * rng.uniform(p.undershoot_min, p.undershoot_max)
     if amt != 0.0:
-        side = rng.uniform(-0.5, 0.5) * amt
+        w = 0.5 if amt > 0.0 else 0.25  # quem para antes erra mais na distância que na direção
+        side = rng.uniform(-w, w) * amt
         aim = (ex + ux * amt - uy * side, ey + uy * amt + ux * side)
         pts = _segment((sx, sy), aim, duration * 0.85, rng, p, False, 1.0, 0.0)
         corr_dur = min(duration * 0.15 + 0.06 / p.speed, p.max_duration - duration * 0.85)
-        corr = _segment(aim, (ex, ey), corr_dur, rng, p, True, 0.3, pts[-1].t)
-        pts.extend(corr[1:])
+        lap = min(corr_dur, duration * 0.85) * 0.5  # a correção começa antes de o 1º terminar
+        corr = _segment(aim, (ex, ey), corr_dur + lap, rng, p, True, 0.3, pts[-1].t - lap)
+        pts = _blend(pts, corr, 0.5 / p.sample_rate)
     else:
         pts = _segment((sx, sy), (ex, ey), duration, rng, p, True, 1.0, 0.0)
 

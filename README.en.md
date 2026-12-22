@@ -182,11 +182,33 @@ mouse.set_profile(mousenoise::profiles::lazy());                 // changes the 
 |---|---|---|
 | `natural` (default) | A person at an everyday pace | ~1.1 s |
 | `precise` | Careful, almost straight, for small targets | ~1.4 s |
-| `fast` | A quick user: curvier, goes past the target more often | ~0.8 s |
+| `fast` | A quick user: straighter path, goes past the target more often | ~0.8 s |
 | `lazy` | Unhurried, with more tremor | ~1.7 s |
 | `robotic` | Straight line, no variation | ~1.1 s |
 
 ![The five profiles side by side](docs/profiles.svg)
+
+### Fast without looking robotic
+
+Use `speed`. It does more than shorten the time: it also changes the shape of the path. The faster it goes, the straighter and cleaner it gets, with only a slight irregularity. The slower it goes, the more waviness and tremor.
+
+![Paths at speed 0.4, 1, 2 and 4](docs/speed.svg)
+
+```python
+mouse.move_to(800, 400, speed=2)                       # quick and almost straight
+mouse.move_to(800, 400, profile="fast", speed=2.5)     # very quick, still speeds up and slows down
+mouse.move_to(800, 400, speed=0.5)                     # slow, with more noise
+```
+
+| `speed` (`natural`, 800 px) | Time | Average deviation from the straight line |
+|---|---|---|
+| `0.5` | 2.2 s | 47 px |
+| `1` | 1.1 s | 43 px |
+| `2` | 0.55 s | 27 px |
+| `3` | 0.37 s | 20 px |
+| `5` | 0.22 s | 14 px |
+
+Studies show that [faster movements are smoother](https://www.frontiersin.org/journals/human-neuroscience/articles/10.3389/fnhum.2016.00609/full); how much the path straightens is our own choice. To control it, use `speed_straightness`: with `0`, `speed` only changes the time; `0.7` is the default; `1.5` is almost straight at `speed=2` already.
 
 ### Recipe: as realistic as possible
 
@@ -211,14 +233,15 @@ click_on(700, 480, 120, 40)
 
 - **`target_width` matters most:** it is what makes a large button quick to reach and a small icon take care.
 - **With `end_spread`, always pass the real size.** The default is 20 px, and on a smaller target the click may land outside.
-- **Avoid raising `speed`:** at `1.2`, `natural` is already quicker than most people.
+- **Raise `speed` only if you need to:** at `1.2`, `natural` is already quicker than most people. The path adapts to the speed by itself.
 - **Don't overdo tremor and curve.** High values look more artificial, not less.
 
 ### Most useful settings
 
 | Field | What it changes | `natural` |
 |---|---|---|
-| `speed` | Overall speed | `1.0` |
+| `speed` | Overall speed; also [straightens the path](#fast-without-looking-robotic) | `1.0` |
+| `speed_straightness` | How much speed straightens the path | `0.7` |
 | `arc_strength` | How much the path curves (`0` = straight) | `0.12` |
 | `wobble` | Waviness of the path | `0.025` |
 | `tremor_px` | Hand tremor, in px | `0.6` |

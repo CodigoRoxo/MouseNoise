@@ -394,7 +394,27 @@ def test_undershoot_stops_short_then_finishes():
     pts = generate_path((0, 0), (1000, 0), p, seed=1)
     assert (pts[-1].x, pts[-1].y) == (1000, 0)
     assert max(q.x for q in pts) <= 1000 + 1e-9          # nunca passa do alvo
-    assert any(abs(q.x - 950) < 1e-6 for q in pts)       # fim do 1º sub-movimento
+    left = [1000 - q.x for q in pts]
+    plain = generate_path((0, 0), (1000, 0), p.with_(undershoot_chance=0.0), seed=1)
+    assert pts[-1].t > plain[-1].t                       # a correção leva um tempo a mais
+    assert sum(5 < d < 60 for d in left) > sum(5 < 1000 - q.x < 60 for q in plain)
+
+
+@pytest.mark.parametrize("kind", ["overshoot_chance", "undershoot_chance"])
+@pytest.mark.parametrize("speed", [1, 4])
+def test_correction_blends_smoothly(kind, speed):
+    p = PROFILES["natural"].with_(overshoot_chance=0.0, undershoot_chance=0.0, tremor_px=0.0, speed=speed)
+    p = p.with_(**{kind: 1.0})
+    for seed in range(40):
+        pts = generate_path((0, 0), (900, 200), p, seed)
+        assert (pts[-1].x, pts[-1].y) == (900, 200)
+        assert all(b.t > a.t for a, b in zip(pts, pts[1:]))
+        if kind == "overshoot_chance":
+            continue  # para voltar, o cursor precisa mesmo quase parar
+        # Quem parou antes emenda na correção sem congelar no meio do caminho.
+        step = [math.hypot(b.x - a.x, b.y - a.y) / (b.t - a.t) for a, b in zip(pts, pts[1:])]
+        far = [v for v, q in zip(step, pts) if math.hypot(q.x - 900, q.y - 200) > 12 and q.t > pts[-1].t * 0.3]
+        assert min(far) > 0.01 * max(step)
 
 
 def test_end_spread_stays_inside_the_target():
@@ -426,3 +446,34 @@ def test_click_timing_varies_and_follows_the_profile(monkeypatch):
     waits.clear()
     m.click(profile="robotic")
     assert waits == [0.07]
+
+
+def _mean_deviation(prof, speed, **changes):
+    """Desvio máximo médio em relação à reta, em px, num movimento de 800 px."""
+    p = PROFILES[prof].with_(speed=speed, **changes)
+    paths = [generate_path((0, 0), (800, 0), p, s) for s in range(50)]
+    return sum(max(abs(q.y) for q in pts) for pts in paths) / len(paths)
+
+
+@pytest.mark.parametrize("prof", ["natural", "precise", "fast", "lazy"])
+def test_faster_is_straighter_but_never_a_perfect_line(prof):
+    slow, normal, quick, very = (_mean_deviation(prof, s) for s in (0.5, 1, 2, 4))
+    assert slow > normal > quick > very > 1.0
+    assert quick < 0.75 * normal
+
+
+def test_speed_straightness_zero_only_changes_time():
+    assert _mean_deviation("natural", 3, speed_straightness=0) == \
+        pytest.approx(_mean_deviation("natural", 1, speed_straightness=0), rel=0.05)
+
+
+def test_fast_profile_is_straighter_than_natural():
+    assert _mean_deviation("fast", 1) < _mean_deviation("natural", 1)
+
+
+def test_very_fast_movement_keeps_a_human_velocity_curve():
+    # Mesmo a 4x: acelera, tem um pico e freia; não sai em velocidade constante.
+    for seed in range(40):
+        pts = generate_path((0, 0), (1200, 300), "fast", seed, speed=4)
+        v = [math.hypot(b.x - a.x, b.y - a.y) / (b.t - a.t) for a, b in zip(pts, pts[1:])]
+        assert v[0] < 0.35 * max(v) and v[-1] < 0.35 * max(v)

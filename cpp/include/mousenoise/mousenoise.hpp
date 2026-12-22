@@ -94,6 +94,7 @@ struct Profile {
     double duration_jitter = 0.15, min_duration = 0.08, max_duration = 2.5;
     double sample_rate = 125.0, timing_jitter = 0.15;
     double speed = 1.0;  // multiplicador de velocidade (2.0 = metade do tempo)
+    double speed_straightness = 0.7;  // quanto a velocidade endireita o caminho (0 = só muda o tempo)
     double arc_strength = 0.12, arc_same_side = 0.8;
     double wobble = 0.025, wobble_max_px = 18.0, wobble_frequency = 2.5;
     double tremor_px = 0.6;
@@ -120,10 +121,10 @@ inline Profile precise() {
     p.click_pause_min = 0.08; p.click_pause_max = 0.22; return p;
 }
 inline Profile fast() {
-    Profile p; p.fitts_a = 0.05; p.fitts_b = 0.14; p.arc_strength = 0.16; p.wobble = 0.03;
-    p.peak_velocity_at = 0.38; p.overshoot_chance = 0.4; p.overshoot_min_px = 8.0;
-    p.overshoot_max_px = 25.0; p.undershoot_chance = 0.2;
-    p.hook_chance = 0.8; p.hook_min_px = 3.0; p.hook_max_px = 12.0;
+    Profile p; p.fitts_a = 0.05; p.fitts_b = 0.14; p.arc_strength = 0.07; p.wobble = 0.015;
+    p.peak_velocity_at = 0.38; p.overshoot_chance = 0.4; p.overshoot_min_px = 5.0;
+    p.overshoot_max_px = 16.0; p.undershoot_chance = 0.2;
+    p.hook_chance = 0.5; p.hook_min_px = 2.0; p.hook_max_px = 6.0;
     p.click_pause_min = 0.01; p.click_pause_max = 0.06; p.click_hold_min = 0.05; p.click_hold_max = 0.09;
     return p;
 }
@@ -227,7 +228,7 @@ inline void validate_profile(const Profile& p) {
                      p.overshoot_min_distance, p.hook_chance, p.hook_min_px, p.hook_max_px,
                      p.hook_fraction, p.settle_time, p.undershoot_chance, p.undershoot_min,
                      p.undershoot_max, p.end_spread, p.click_pause_min, p.click_pause_max,
-                     p.click_hold_min, p.click_hold_max}) {
+                     p.click_hold_min, p.click_hold_max, p.speed_straightness}) {
         if (!std::isfinite(v)) throw std::invalid_argument("todo campo do perfil deve ser finito");
     }
     if (p.speed <= 0.0) throw std::invalid_argument("speed deve ser > 0");
@@ -242,6 +243,7 @@ inline void validate_profile(const Profile& p) {
     if (p.undershoot_min < 0.0 || p.undershoot_max < p.undershoot_min || p.undershoot_max >= 1.0) {
         throw std::invalid_argument("undershoot_min e undershoot_max devem estar em [0, 1), nessa ordem");
     }
+    if (p.speed_straightness < 0.0) throw std::invalid_argument("speed_straightness nao pode ser negativo");
     if (p.end_spread < 0.0 || p.end_spread > 1.0) {
         throw std::invalid_argument("end_spread deve estar em [0, 1]");
     }
@@ -250,8 +252,42 @@ inline void validate_profile(const Profile& p) {
     }
 }
 
-inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, uint64_t seed) {
-    validate_profile(p);
+namespace detail {
+// Soma o 2º sub-movimento ao 1º no trecho em que se sobrepõem: vira curva, não quina.
+inline std::vector<Point> blend(const std::vector<Point>& first, const std::vector<Point>& second, double min_gap) {
+    const Point aim = first.back();
+    std::vector<Point> out;
+    out.reserve(first.size() + second.size());
+    size_t j = 0;
+    for (const Point& p : first) {
+        if (p.t <= second.front().t) { out.push_back(p); continue; }
+        while (j + 2 < second.size() && second[j + 1].t < p.t) ++j;
+        const Point &a = second[j], &b = second[j + 1];
+        double k = (p.t - a.t) / (b.t - a.t);
+        out.push_back({p.x + (a.x + (b.x - a.x) * k - aim.x), p.y + (a.y + (b.y - a.y) * k - aim.y), p.t});
+    }
+    for (size_t i = 0; i + 1 < second.size(); ++i) {
+        if (second[i].t > aim.t + min_gap) out.push_back(second[i]);
+    }
+    out.push_back(second.back());
+    return out;
+}
+
+// Rápido sai mais reto e limpo; devagar, com mais ondulação e tremor (SPEC §3.0).
+inline Profile shape_for_speed(Profile p) {
+    if (p.speed == 1.0 || p.speed_straightness == 0.0) return p;
+    double g = (std::min)(2.0, std::pow(p.speed, -p.speed_straightness));
+    double calm = (std::min)(1.0, g), slow = (std::max)(1.0, g);
+    p.arc_strength *= calm; p.hook_min_px *= calm; p.hook_max_px *= calm;
+    p.wobble *= g; p.wobble_max_px *= g; p.wobble_frequency *= slow;
+    p.tremor_px *= slow;
+    return p;
+}
+}  // namespace detail
+
+inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& profile, uint64_t seed) {
+    validate_profile(profile);
+    const Profile p = detail::shape_for_speed(profile);
     if (!std::isfinite(start.x) || !std::isfinite(start.y) || !std::isfinite(end.x) || !std::isfinite(end.y)) {
         throw std::invalid_argument("start e end devem ser finitos");
     }
@@ -287,12 +323,14 @@ inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, 
 
     std::vector<Point> pts;
     if (amt != 0.0) {
-        double side = rng.uniform(-0.5, 0.5) * amt;
+        double w = amt > 0.0 ? 0.5 : 0.25;  // quem para antes erra mais na distância que na direção
+        double side = rng.uniform(-w, w) * amt;
         Vec2 aim{end.x + ux * amt - uy * side, end.y + uy * amt + ux * side};
         pts = detail::segment(start, aim, duration * 0.85, rng, p, false, 1.0, 0.0);
         double corr_dur = (std::min)(duration * 0.15 + 0.06 / p.speed, p.max_duration - duration * 0.85);
-        auto corr = detail::segment(aim, end, corr_dur, rng, p, true, 0.3, pts.back().t);
-        pts.insert(pts.end(), corr.begin() + 1, corr.end());
+        double lap = (std::min)(corr_dur, duration * 0.85) * 0.5;  // a correção começa antes de o 1º terminar
+        auto corr = detail::segment(aim, end, corr_dur + lap, rng, p, true, 0.3, pts.back().t - lap);
+        pts = detail::blend(pts, corr, 0.5 / p.sample_rate);
     } else {
         pts = detail::segment(start, end, duration, rng, p, true, 1.0, 0.0);
     }
