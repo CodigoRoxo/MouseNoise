@@ -47,7 +47,7 @@ Campos e padrões (perfil `natural`) — idênticos em todas as linguagens:
 
 | campo | padrão | significado |
 |---|---|---|
-| fitts_a, fitts_b | 0.10, 0.11 | Lei de Fitts: `T = a + b·log2(D/W + 1)` |
+| fitts_a, fitts_b | 0.10, 0.18 | Lei de Fitts: `T = a + b·log2(D/W + 1)` |
 | target_width (W) | 20 | largura efetiva do alvo (px) |
 | duration_jitter | 0.15 | ±15% na duração |
 | min/max_duration | 0.08 / 2.5 | limites (s) |
@@ -59,15 +59,20 @@ Campos e padrões (perfil `natural`) — idênticos em todas as linguagens:
 | wobble / wobble_max_px / wobble_frequency | 0.025 / 18 / 2.5 | ondulação orgânica |
 | tremor_px | 0.6 | tremor da mão |
 | peak_velocity_at | 0.42 | onde ocorre o pico de velocidade (0..1) |
-| overshoot_chance / min_px / max_px / min_distance | 0.30 / 4 / 14 / 120 | passar do alvo e corrigir |
+| overshoot_chance / min_px / max_px / min_distance | 0.15 / 4 / 14 / 120 | passar do alvo e corrigir (`min_distance` vale também para o undershoot) |
+| undershoot_chance / min / max | 0.40 / 0.02 / 0.08 | parar antes do alvo (fração da distância) e completar |
 | hook_chance / min_px / max_px / fraction | 0.65 / 2 / 9 / 0.14 | curvinha na chegada |
 | settle_time | 0 | s de micro-tremor parado no fim |
+| end_spread | 0 | varia o ponto de chegada dentro do alvo: 0 = exato, 1 = todo o `target_width` |
+| click_pause_min / max | 0.04 / 0.14 | s entre chegar e apertar o botão (só na execução) |
+| click_hold_min / max | 0.06 / 0.13 | s com o botão apertado (só na execução) |
 
 Presets: `natural`, `precise`, `fast`, `lazy`, `robotic` (ver implementações).
 
 Invariantes obrigatórios em `generate_path`: `speed > 0`, `sample_rate > 0`,
 `target_width > 0`, `min_duration > 0`, `max_duration >= min_duration` e
-`0 <= timing_jitter < 1`. Todos os campos do perfil e as coordenadas de `start` e
+`0 <= timing_jitter < 1`, `0 <= undershoot_min <= undershoot_max < 1`,
+`0 <= end_spread <= 1` e tempos de clique `>= 0`. Todos os campos do perfil e as coordenadas de `start` e
 `end` devem ser finitos (sem NaN/infinito). `settle_time` soma ao tempo total,
 além de `max_duration`.
 
@@ -75,16 +80,24 @@ além de `max_duration`.
 
 ```
 D = |end - start|;  se D < 0.5: retorna [(end, t=0)]
-u = (end - start)/D
 rng = Rng(seed)
+se end_spread > 0:                                  # 6 sorteios: 3 para x, depois 3 para y
+    r = end_spread · W / 2
+    end += r · (soma de 3 rng.uniform(-1, 1), soma de 3 rng.uniform(-1, 1)) / 3
+    D = |end - start|;  se D < 0.5: retorna [(end, t=0)]
+u = (end - start)/D
 dur = clamp((a + b·log2(D/W + 1)) · (1 + rng.uniform(-dj, dj)) / speed, min, max)
 
-se D >= overshoot_min_distance E rng.chance(overshoot_chance):
-    amt  = rng.uniform(ov_min, ov_max)
+amt = 0
+se D >= overshoot_min_distance:
+    se rng.chance(overshoot_chance):        amt = rng.uniform(ov_min, ov_max)
+    senão, se rng.chance(undershoot_chance): amt = -D · rng.uniform(un_min, un_max)
+
+se amt ≠ 0:
     side = rng.uniform(-0.5, 0.5) · amt
     aim  = end + u·amt + perp(u)·side              perp(u) = (-u.y, u.x)
     pts  = segment(start, aim, dur·0.85, hook=não, escala=1,   t0=0)
-    dc   = min(dur·0.15 + 0.06, max_duration - dur·0.85)          # nunca passa de max_duration
+    dc   = min(dur·0.15 + 0.06/speed, max_duration - dur·0.85)          # nunca passa de max_duration
     corr = segment(aim,   end, dc, hook=sim, escala=0.3, t0=último t)
     pts += corr sem o primeiro ponto
 senão:
@@ -211,6 +224,6 @@ step_by(offset, dt, drift = (0, 0)):
 - **Bézier com arco** — o braço gira no pulso/cotovelo; trajetos retos são raros.
 - **Perlin noise** — desvios sem padrão, mas contínuos (nada de "chiado").
 - **Tremor** — micro-oscilações de alta frequência, somem ao parar.
-- **Overshoot + correção** — passar do alvo e voltar com um sub-movimento curto.
+- **Overshoot, undershoot e correção** — o primeiro movimento erra um pouco e um segundo, curto, corrige. Parar antes é o mais comum quando se busca precisão; passar do alvo, quando se tem pressa.
 - **Hook** — a curvinha pra cima/baixo no final do arraste.
 - **Timing jitter** — eventos de mouse reais não chegam em intervalos perfeitos.

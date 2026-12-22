@@ -8,7 +8,8 @@
 
 static POINT g_pos{0, 0};
 static std::vector<std::string> g_log;
-static BOOL fake_set(int x, int y) { g_pos = {x, y}; g_log.push_back("move"); return TRUE; }
+static long g_max_y = 0;
+static BOOL fake_set(int x, int y) { g_pos = {x, y}; g_max_y = max(g_max_y, labs(y)); g_log.push_back("move"); return TRUE; }
 static BOOL fake_get(POINT* p) { *p = g_pos; return TRUE; }
 static UINT fake_send(UINT, INPUT* in, int) {
     switch (in->mi.dwFlags) {
@@ -61,6 +62,35 @@ int main() {
     CHECK(throws([&] { mouse.drag_to(5, 5, 0, -1.0); }));
     CHECK(g_log.empty());
 
+    // Estilo por linha, por bloco e troca da base.
+    Profile straight = profiles::robotic();
+    straight.speed = 3;
+    auto is_straight = [&](auto action) {
+        g_pos = {0, 0};
+        g_max_y = 0;
+        action();
+        return g_max_y == 0;
+    };
+    Profile curved = profiles::fast();
+    curved.arc_strength = 0.6;
+    curved.speed = 3;
+    mouse.set_profile(curved);
+    CHECK(!is_straight([&] { mouse.move_to(400, 0); }));
+    CHECK(is_straight([&] { mouse.move_to(400, 0, straight); }));
+    {
+        auto block = mouse.using_profile(straight);
+        CHECK(is_straight([&] { mouse.move_to(400, 0); }));
+        CHECK(!is_straight([&] { mouse.move_to(400, 0, curved); }));
+        CHECK(is_straight([&] { mouse.move_to(400, 0); }));
+    }
+    CHECK(!is_straight([&] { mouse.move_to(400, 0); }));
+    Profile bad;
+    bad.speed = 0;
+    CHECK(throws([&] { mouse.set_profile(bad); }));
+    CHECK(throws([&] { mouse.move_to(1, 1, bad); }));
+    CHECK(!is_straight([&] { mouse.move_to(400, 0); }));
+
+    g_pos = {100, 100};
     Mouse rel(profiles::fast(), /*relative=*/true);
     rel.move_by(-80, 40);
     CHECK(g_pos.x == 20 && g_pos.y == 140);

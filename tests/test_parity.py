@@ -44,6 +44,17 @@ def test_python_matches_cpp(prof, seed, start, end):
         assert abs(cx - p.x) < 1e-6 and abs(cy - p.y) < 1e-6 and abs(ct - p.t) < 1e-9
 
 
+@pytest.mark.skipif(EXE is None, reason="compile cpp/tools/dump_path.cpp primeiro")
+@pytest.mark.parametrize("seed", range(20))
+def test_end_spread_matches_cpp(seed):
+    from mousenoise import PROFILES
+    py = generate_path((0, 0), (640, -210), PROFILES["natural"].with_(end_spread=1.0), seed)
+    cpp = _cpp("spread", seed, 0, 0, 640, -210)
+    assert len(cpp) == len(py)
+    for (cx, cy, ct), p in zip(cpp, py):
+        assert abs(cx - p.x) < 1e-6 and abs(cy - p.y) < 1e-6 and abs(ct - p.t) < 1e-9
+
+
 TUNED = [(prof, seed, w, sp) for prof in ["natural", "fast", "lazy"]
          for seed in [3, 99] for w, sp in [(5, 1.0), (80, 2.5), (20, 0.5)]]
 

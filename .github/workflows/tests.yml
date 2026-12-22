@@ -17,14 +17,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, python: "3.8" }
+          - { os: ubuntu-24.04, python: "3.8" }  # as imagens mais novas não têm 3.8
           - { os: ubuntu-latest, python: "3.14" }
           - { os: windows-latest, python: "3.8" }
           - { os: windows-latest, python: "3.14" }
           - { os: macos-latest, python: "3.14" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: ${{ matrix.python }}
       - name: Compila o C++

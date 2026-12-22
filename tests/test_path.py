@@ -327,3 +327,102 @@ def test_win32_backend_calls():
                           ("mouse_event", 0x0008, 0, 0, 0, 0), ("mouse_event", 0x0010, 0, 0, 0, 0)]
     with pytest.raises(ValueError):
         b.press("esquerdo")
+
+
+def test_style_per_line_block_and_base():
+    m, _ = _recorder()
+    base = PROFILES["fast"]
+    assert m._style() == base
+    assert m._style("precise") == PROFILES["precise"]
+    assert m._style(tremor_px=0) == base.with_(tremor_px=0)
+
+    with m.using("precise", speed=0.5):
+        assert m._style() == PROFILES["precise"].with_(speed=0.5)
+        assert m._style(speed=2.0).speed == 1.0          # speed multiplica
+        assert m._style("lazy") == PROFILES["lazy"]      # a linha vence o bloco
+        with m.using(tremor_px=0):                       # bloco dentro de bloco soma
+            assert m._style() == PROFILES["precise"].with_(speed=0.5, tremor_px=0)
+        m.profile = "lazy"                               # ex.: tecla trocou a base no meio do bloco
+        assert m._style() == PROFILES["precise"].with_(speed=0.5)
+    assert m._style() == PROFILES["lazy"]
+
+
+def test_style_reaches_the_movement():
+    m, log = _recorder()
+    m.move_to(300, 0, profile="robotic", speed=3)
+    assert {y for _, _, y in log} == {0}                 # robotic: linha reta
+    slow = m.path_to(900, 400, profile="precise")[-1].t
+    assert slow > m.path_to(900, 400)[-1].t
+
+
+def test_block_ends_after_an_error():
+    m, _ = _recorder()
+    with pytest.raises(RuntimeError):
+        with m.using("precise"):
+            raise RuntimeError
+    assert m._style() == PROFILES["fast"]
+
+
+def test_style_mistakes_fail_before_moving():
+    m, log = _recorder()
+    for bad in [dict(tremr_px=1), dict(profile="precisse"), dict(speed=0)]:
+        with pytest.raises((TypeError, ValueError)):
+            m.move_to(100, 100, **bad)
+        with pytest.raises((TypeError, ValueError)):
+            m.click(100, 100, **bad)
+        with pytest.raises((TypeError, ValueError)):
+            with m.using(**bad):
+                pass
+    with pytest.raises(ValueError):
+        m.profile = "precisse"
+    assert log == []
+
+
+def test_base_accepts_loose_fields_and_custom_named_profile():
+    cb = CallbackBackend(move=lambda x, y: None)
+    assert Mouse(cb, profile="precise", tremor_px=0, speed=2).profile == \
+        PROFILES["precise"].with_(tremor_px=0, speed=2.0)
+    PROFILES["meu"] = PROFILES["natural"].with_(arc_strength=0.3)
+    try:
+        assert Mouse(cb, profile="meu").profile.arc_strength == 0.3
+    finally:
+        del PROFILES["meu"]
+
+
+def test_undershoot_stops_short_then_finishes():
+    p = PROFILES["robotic"].with_(undershoot_chance=1.0, undershoot_min=0.05, undershoot_max=0.05)
+    pts = generate_path((0, 0), (1000, 0), p, seed=1)
+    assert (pts[-1].x, pts[-1].y) == (1000, 0)
+    assert max(q.x for q in pts) <= 1000 + 1e-9          # nunca passa do alvo
+    assert any(abs(q.x - 950) < 1e-6 for q in pts)       # fim do 1º sub-movimento
+
+
+def test_end_spread_stays_inside_the_target():
+    p = PROFILES["natural"].with_(end_spread=1.0)
+    ends = [generate_path((0, 0), (600, 300), p, seed, target_width=40)[-1] for seed in range(400)]
+    assert all(abs(e.x - 600) <= 20 and abs(e.y - 300) <= 20 for e in ends)
+    assert len({(round(e.x), round(e.y)) for e in ends}) > 100
+    assert abs(sum(e.x for e in ends) / len(ends) - 600) < 2
+
+
+def test_human_pace():
+    # Estudos com mouse (ISO 9241-9) raramente passam de 5 bits/s em média.
+    for prof, low, high in [("precise", 3.0, 4.5), ("natural", 4.0, 5.2), ("fast", 5.5, 7.0), ("lazy", 2.4, 3.6)]:
+        d, w = 800, 20
+        times = [generate_path((0, 0), (d, 0), prof, s, target_width=w)[-1].t for s in range(200)]
+        bits = math.log2(d / w + 1) / (sum(times) / len(times))
+        assert low < bits < high, (prof, bits)
+
+
+def test_click_timing_varies_and_follows_the_profile(monkeypatch):
+    waits = []
+    monkeypatch.setattr("mousenoise.mouse.time.sleep", waits.append)
+    m, _ = _recorder()
+    for _ in range(30):
+        m.click()
+    p = PROFILES["fast"]
+    assert all(p.click_hold_min <= w <= p.click_hold_max for w in waits)
+    assert len(set(waits)) > 20
+    waits.clear()
+    m.click(profile="robotic")
+    assert waits == [0.07]

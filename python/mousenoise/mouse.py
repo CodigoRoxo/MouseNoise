@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import os
 import sys
 import time
-from typing import Callable, Optional, Protocol, Sequence
+from contextlib import contextmanager
+from typing import Callable, Iterator, Optional, Protocol, Sequence
 
-from .path import Point, Tracker, generate_path, lround, to_deltas
+from .noise import Rng
+from .path import Point, Tracker, _validate_profile, generate_path, lround, to_deltas
 from .profile import Profile, get_profile
 
 
@@ -199,24 +202,78 @@ def play_relative(path: Sequence[Point], backend: Backend) -> None:
 class Mouse:
     """API de alto nível.
 
-    >>> m = Mouse(profile="natural")
+    >>> m = Mouse(profile="natural")                # base: vale para tudo
     >>> m.move_to(800, 400)
-    >>> m.drag_to(1200, 420)
+    >>> m.move_to(300, 200, profile="precise")      # só nesta linha
+    >>> with m.using("fast", speed=1.3):            # só neste bloco
+    ...     m.drag_to(1200, 420)
+    >>> m.profile = "lazy"                          # troca a base daqui em diante
+
+    A linha vence o bloco, que vence a base. Qualquer campo de :class:`Profile`
+    também pode ser passado solto (``tremor_px=0``); ``speed`` multiplica.
     """
 
     def __init__(self, backend: Optional[Backend] = None,
                  profile: "Profile | str | None" = None, seed: Optional[int] = None,
-                 relative: bool = False):
-        """``relative=True`` envia deslocamentos (mouse_event/SendInput relativo)
+                 relative: bool = False, **changes):
+        """``profile`` e os campos soltos (``speed=1.2``, ``tremor_px=0``...) são a base.
+
+        ``relative=True`` envia deslocamentos (mouse_event/SendInput relativo)
         em vez de posicionar o cursor — necessário em jogos com raw input,
         RDP e VMs, onde ``SetCursorPos`` é ignorado."""
         if isinstance(backend, (str, Profile)):
             raise TypeError("o 1º argumento é o backend; para o perfil use Mouse(profile=...)")
-        get_profile(profile)  # nome de perfil errado falha aqui, não no 1º movimento
+        self._blocks: list = []  # estilos dos blocos `using` ativos, do mais externo ao mais interno
+        self.profile = self._apply(get_profile(profile), None, changes)
         self.backend = backend or default_backend()
         self.relative = relative
-        self.profile = profile
         self._seed = seed
+        # Tempos de clique usam um sorteio próprio, para não mudar a sequência das trajetórias.
+        self._timing = Rng(int.from_bytes(os.urandom(8), "little") if seed is None else seed ^ 0x5DEECE66D)
+
+    @property
+    def profile(self) -> Profile:
+        """Estilo base. Pode ser trocado a qualquer momento (nome ou :class:`Profile`);
+        vale a partir do próximo movimento."""
+        return self._profile
+
+    @profile.setter
+    def profile(self, value: "Profile | str | None") -> None:
+        self._profile = get_profile(value)
+
+    @staticmethod
+    def _apply(base: Profile, profile: "Profile | str | None", changes: dict) -> Profile:
+        p = base if profile is None else get_profile(profile)
+        changes = {k: v for k, v in changes.items() if v is not None}
+        if "speed" in changes:
+            changes["speed"] = p.speed * float(changes["speed"])
+        if "target_width" in changes:
+            changes["target_width"] = max(1.0, float(changes["target_width"]))
+        p = p.with_(**changes) if changes else p
+        _validate_profile(p)
+        return p
+
+    def _style(self, profile: "Profile | str | None" = None, **changes) -> Profile:
+        """Estilo efetivo agora: base, depois blocos, depois o que veio na linha."""
+        p = self.profile
+        for block_profile, block_changes in self._blocks:
+            p = self._apply(p, block_profile, block_changes)
+        return self._apply(p, profile, changes)
+
+    @contextmanager
+    def using(self, profile: "Profile | str | None" = None, **changes) -> "Iterator[Mouse]":
+        """Estilo temporário: vale só dentro do ``with``, mesmo se der erro no meio.
+
+        >>> with mouse.using("precise", speed=0.8):
+        ...     mouse.click(300, 300)
+        """
+        self._style(profile, **changes)  # valida antes de entrar no bloco
+        entry = (profile, changes)
+        self._blocks.append(entry)
+        try:
+            yield self
+        finally:
+            self._blocks.pop()
 
     def _next_seed(self) -> Optional[int]:
         if self._seed is None:
@@ -225,29 +282,31 @@ class Mouse:
         self._seed = (self._seed + 1) & 0xFFFFFFFFFFFFFFFF
         return s
 
-    def _eff_speed(self, speed: Optional[float]) -> Optional[float]:
-        if speed is None:
-            return None
-        return get_profile(self.profile).speed * float(speed)
-
     def path_to(self, x: float, y: float, target_width: Optional[float] = None,
-                speed: Optional[float] = None) -> list[Point]:
-        return generate_path(self.backend.position(), (x, y), self.profile, self._next_seed(),
-                             target_width=target_width, speed=self._eff_speed(speed))
+                speed: Optional[float] = None, *, profile: "Profile | str | None" = None,
+                **changes) -> list[Point]:
+        """Só devolve os pontos até (x, y), sem mover."""
+        style = self._style(profile, target_width=target_width, speed=speed, **changes)
+        return generate_path(self.backend.position(), (x, y), style, self._next_seed())
 
     def _run(self, path: Sequence[Point]) -> None:
         (play_relative if self.relative else play)(path, self.backend)
 
     def move_to(self, x: float, y: float, target_width: Optional[float] = None,
-                speed: Optional[float] = None) -> None:
-        """Move até (x, y). ``target_width`` = tamanho do elemento em px."""
-        self._run(self.path_to(x, y, target_width, speed))
+                speed: Optional[float] = None, *, profile: "Profile | str | None" = None,
+                **changes) -> None:
+        """Move até (x, y). ``target_width`` = tamanho do elemento em px.
+
+        ``profile`` e campos soltos (``tremor_px=0``) valem só para este movimento.
+        """
+        self._run(self.path_to(x, y, target_width, speed, profile=profile, **changes))
 
     def move_by(self, dx: float, dy: float, target_width: Optional[float] = None,
-                speed: Optional[float] = None) -> None:
+                speed: Optional[float] = None, *, profile: "Profile | str | None" = None,
+                **changes) -> None:
         """Movimento relativo de (dx, dy) — ex.: alvo achado a partir do centro do FOV."""
-        path = generate_path((0, 0), (dx, dy), self.profile, self._next_seed(),
-                             target_width=target_width, speed=self._eff_speed(speed))
+        style = self._style(profile, target_width=target_width, speed=speed, **changes)
+        path = generate_path((0, 0), (dx, dy), style, self._next_seed())
         if self.relative:
             play_relative(path, self.backend)
         else:
@@ -256,12 +315,13 @@ class Mouse:
 
     def drag_to(self, x: float, y: float, button: str = "left", **kw) -> None:
         """Arrasta da posição atual até (x, y) com ``button`` pressionado."""
+        style = self._style(**kw)
         path = self.path_to(x, y, **kw)  # parâmetro inválido falha antes de apertar o botão
         try:
             self.backend.press(button)
-            time.sleep(0.06)
+            time.sleep(self._timing.uniform(style.click_hold_min, style.click_hold_max))
             self._run(path)
-            time.sleep(0.05)
+            time.sleep(self._timing.uniform(style.click_pause_min, style.click_pause_max))
         finally:
             self.backend.release(button)
 
@@ -270,11 +330,13 @@ class Mouse:
         """Move até (x, y) e clica. Sem coordenadas, clica onde o cursor já está."""
         if (x is None) != (y is None):
             raise ValueError("passe x e y juntos, ou nenhum dos dois para clicar no lugar")
+        style = self._style(**kw)
         if x is not None:
             self.move_to(x, y, **kw)
+            time.sleep(self._timing.uniform(style.click_pause_min, style.click_pause_max))
         try:
             self.backend.press(button)
-            time.sleep(0.07)
+            time.sleep(self._timing.uniform(style.click_hold_min, style.click_hold_max))
         finally:
             self.backend.release(button)
 
@@ -284,8 +346,7 @@ class Mouse:
                 lead: float = 1.0) -> Tracker:
         """Cria um :class:`Tracker` para perseguir um alvo em movimento."""
         pos = (0.0, 0.0) if (start is None and self.relative) else (start or self.backend.position())
-        return Tracker(pos, self.profile, self._next_seed(),
-                       target_width=target_width, speed=self._eff_speed(speed), lead=lead)
+        return Tracker(pos, self._style(target_width=target_width, speed=speed), self._next_seed(), lead=lead)
 
     def follow(self, target_fn: Callable[[], Optional[Sequence[float]]],
                target_width: Optional[float] = None,

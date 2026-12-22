@@ -90,7 +90,7 @@ private:
 
 // ---------------------------------------------------------------- Profile (SPEC §2)
 struct Profile {
-    double fitts_a = 0.10, fitts_b = 0.11, target_width = 20.0;
+    double fitts_a = 0.10, fitts_b = 0.18, target_width = 20.0;
     double duration_jitter = 0.15, min_duration = 0.08, max_duration = 2.5;
     double sample_rate = 125.0, timing_jitter = 0.15;
     double speed = 1.0;  // multiplicador de velocidade (2.0 = metade do tempo)
@@ -98,33 +98,46 @@ struct Profile {
     double wobble = 0.025, wobble_max_px = 18.0, wobble_frequency = 2.5;
     double tremor_px = 0.6;
     double peak_velocity_at = 0.42;
-    double overshoot_chance = 0.30, overshoot_min_px = 4.0, overshoot_max_px = 14.0;
-    double overshoot_min_distance = 120.0;
+    double overshoot_chance = 0.15, overshoot_min_px = 4.0, overshoot_max_px = 14.0;
+    double overshoot_min_distance = 120.0;  // vale também para o undershoot
+    // Parar um pouco antes do alvo e completar (min/max: fração da distância que falta).
+    double undershoot_chance = 0.40, undershoot_min = 0.02, undershoot_max = 0.08;
     double hook_chance = 0.65, hook_min_px = 2.0, hook_max_px = 9.0, hook_fraction = 0.14;
     double settle_time = 0.0;
+    double end_spread = 0.0;  // 0 = termina exato no ponto; 1 = espalha por todo o target_width
+    // Clique (s): espera entre chegar e apertar, e tempo com o botão apertado.
+    double click_pause_min = 0.04, click_pause_max = 0.14;
+    double click_hold_min = 0.06, click_hold_max = 0.13;
 };
 
 namespace profiles {
 inline Profile natural() { return {}; }
 inline Profile precise() {
-    Profile p; p.fitts_b = 0.14; p.arc_strength = 0.06; p.wobble = 0.012; p.tremor_px = 0.3;
-    p.overshoot_chance = 0.12; p.overshoot_min_px = 2.0; p.overshoot_max_px = 6.0;
-    p.hook_chance = 0.35; p.hook_min_px = 1.0; p.hook_max_px = 4.0; return p;
+    Profile p; p.fitts_a = 0.12; p.fitts_b = 0.23; p.arc_strength = 0.06; p.wobble = 0.012;
+    p.tremor_px = 0.3; p.overshoot_chance = 0.05; p.overshoot_min_px = 2.0; p.overshoot_max_px = 6.0;
+    p.undershoot_chance = 0.45; p.undershoot_max = 0.05;
+    p.hook_chance = 0.35; p.hook_min_px = 1.0; p.hook_max_px = 4.0;
+    p.click_pause_min = 0.08; p.click_pause_max = 0.22; return p;
 }
 inline Profile fast() {
-    Profile p; p.fitts_a = 0.05; p.fitts_b = 0.07; p.arc_strength = 0.16; p.wobble = 0.03;
-    p.peak_velocity_at = 0.38; p.overshoot_chance = 0.5; p.overshoot_min_px = 8.0;
-    p.overshoot_max_px = 25.0; p.hook_chance = 0.8; p.hook_min_px = 3.0; p.hook_max_px = 12.0;
+    Profile p; p.fitts_a = 0.05; p.fitts_b = 0.14; p.arc_strength = 0.16; p.wobble = 0.03;
+    p.peak_velocity_at = 0.38; p.overshoot_chance = 0.4; p.overshoot_min_px = 8.0;
+    p.overshoot_max_px = 25.0; p.undershoot_chance = 0.2;
+    p.hook_chance = 0.8; p.hook_min_px = 3.0; p.hook_max_px = 12.0;
+    p.click_pause_min = 0.01; p.click_pause_max = 0.06; p.click_hold_min = 0.05; p.click_hold_max = 0.09;
     return p;
 }
 inline Profile lazy() {
-    Profile p; p.fitts_a = 0.2; p.fitts_b = 0.16; p.arc_strength = 0.18; p.wobble = 0.04;
-    p.tremor_px = 0.9; p.overshoot_chance = 0.2; p.hook_chance = 0.7; p.settle_time = 0.08;
+    Profile p; p.fitts_a = 0.25; p.fitts_b = 0.24; p.arc_strength = 0.18; p.wobble = 0.04;
+    p.tremor_px = 0.9; p.overshoot_chance = 0.1; p.undershoot_chance = 0.35;
+    p.hook_chance = 0.7; p.settle_time = 0.08;
+    p.click_pause_min = 0.1; p.click_pause_max = 0.3; p.click_hold_min = 0.08; p.click_hold_max = 0.17;
     return p;
 }
 inline Profile robotic() {
     Profile p; p.duration_jitter = 0; p.timing_jitter = 0; p.arc_strength = 0; p.wobble = 0;
-    p.tremor_px = 0; p.peak_velocity_at = 0.5; p.overshoot_chance = 0; p.hook_chance = 0;
+    p.tremor_px = 0; p.peak_velocity_at = 0.5; p.overshoot_chance = 0; p.undershoot_chance = 0;
+    p.hook_chance = 0; p.click_pause_min = p.click_pause_max = 0; p.click_hold_min = p.click_hold_max = 0.07;
     return p;
 }
 }  // namespace profiles
@@ -212,7 +225,9 @@ inline void validate_profile(const Profile& p) {
                      p.arc_same_side, p.wobble, p.wobble_max_px, p.wobble_frequency, p.tremor_px,
                      p.peak_velocity_at, p.overshoot_chance, p.overshoot_min_px, p.overshoot_max_px,
                      p.overshoot_min_distance, p.hook_chance, p.hook_min_px, p.hook_max_px,
-                     p.hook_fraction, p.settle_time}) {
+                     p.hook_fraction, p.settle_time, p.undershoot_chance, p.undershoot_min,
+                     p.undershoot_max, p.end_spread, p.click_pause_min, p.click_pause_max,
+                     p.click_hold_min, p.click_hold_max}) {
         if (!std::isfinite(v)) throw std::invalid_argument("todo campo do perfil deve ser finito");
     }
     if (p.speed <= 0.0) throw std::invalid_argument("speed deve ser > 0");
@@ -224,6 +239,15 @@ inline void validate_profile(const Profile& p) {
     if (p.timing_jitter < 0.0 || p.timing_jitter >= 1.0) {
         throw std::invalid_argument("timing_jitter deve estar em [0, 1)");
     }
+    if (p.undershoot_min < 0.0 || p.undershoot_max < p.undershoot_min || p.undershoot_max >= 1.0) {
+        throw std::invalid_argument("undershoot_min e undershoot_max devem estar em [0, 1), nessa ordem");
+    }
+    if (p.end_spread < 0.0 || p.end_spread > 1.0) {
+        throw std::invalid_argument("end_spread deve estar em [0, 1]");
+    }
+    if (p.click_pause_min < 0.0 || p.click_pause_max < 0.0 || p.click_hold_min < 0.0 || p.click_hold_max < 0.0) {
+        throw std::invalid_argument("os tempos de clique nao podem ser negativos");
+    }
 }
 
 inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, uint64_t seed) {
@@ -234,21 +258,39 @@ inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, 
     double dx = end.x - start.x, dy = end.y - start.y;
     double dist = std::hypot(dx, dy);
     if (dist < 0.5) return {{end.x, end.y, 0.0}};
-    double ux = dx / dist, uy = dy / dist;
     Rng rng(seed);
+
+    if (p.end_spread > 0.0) {
+        double r = p.end_spread * p.target_width * 0.5;
+        double ox = 0.0, oy = 0.0;
+        for (int i = 0; i < 3; ++i) ox += rng.uniform(-1.0, 1.0);
+        for (int i = 0; i < 3; ++i) oy += rng.uniform(-1.0, 1.0);
+        end.x += r * ox / 3.0;
+        end.y += r * oy / 3.0;
+        dx = end.x - start.x; dy = end.y - start.y;
+        dist = std::hypot(dx, dy);
+        if (dist < 0.5) return {{end.x, end.y, 0.0}};
+    }
+    double ux = dx / dist, uy = dy / dist;
 
     double duration = p.fitts_a + p.fitts_b * std::log2(dist / p.target_width + 1.0);
     duration *= 1.0 + rng.uniform(-p.duration_jitter, p.duration_jitter);
     duration /= p.speed;
     duration = (std::min)(p.max_duration, (std::max)(p.min_duration, duration));
 
+    // Sub-movimento principal erra um pouco (passa ou para antes) e um curto corrige.
+    double amt = 0.0;
+    if (dist >= p.overshoot_min_distance) {
+        if (rng.chance(p.overshoot_chance)) amt = rng.uniform(p.overshoot_min_px, p.overshoot_max_px);
+        else if (rng.chance(p.undershoot_chance)) amt = -dist * rng.uniform(p.undershoot_min, p.undershoot_max);
+    }
+
     std::vector<Point> pts;
-    if (dist >= p.overshoot_min_distance && rng.chance(p.overshoot_chance)) {
-        double amt = rng.uniform(p.overshoot_min_px, p.overshoot_max_px);
+    if (amt != 0.0) {
         double side = rng.uniform(-0.5, 0.5) * amt;
         Vec2 aim{end.x + ux * amt - uy * side, end.y + uy * amt + ux * side};
         pts = detail::segment(start, aim, duration * 0.85, rng, p, false, 1.0, 0.0);
-        double corr_dur = (std::min)(duration * 0.15 + 0.06, p.max_duration - duration * 0.85);
+        double corr_dur = (std::min)(duration * 0.15 + 0.06 / p.speed, p.max_duration - duration * 0.85);
         auto corr = detail::segment(aim, end, corr_dur, rng, p, true, 0.3, pts.back().t);
         pts.insert(pts.end(), corr.begin() + 1, corr.end());
     } else {
@@ -567,13 +609,39 @@ public:
     // relative=true envia deslocamentos (SendInput MOUSEEVENTF_MOVE) em vez de
     // SetCursorPos — necessário em jogos com raw input, RDP e VMs.
     explicit Mouse(Profile profile = {}, bool relative = false)
-        : profile_(profile), relative_(relative) { SetProcessDPIAware(); }
+        : profile_(profile), relative_(relative) { validate_profile(profile); SetProcessDPIAware(); }
+
+    // Troca o estilo base; vale a partir do próximo movimento.
+    void set_profile(const Profile& p) { validate_profile(p); profile_ = p; }
+
+    // Estilo temporário, válido até o objeto sair de escopo:
+    //   { auto bloco = mouse.using_profile(profiles::precise()); mouse.click(300, 300); }
+    class Scoped {
+    public:
+        Scoped(Mouse& m, const Profile& p) : mouse_(m), previous_(m.block_) { validate_profile(p); m.block_ = p; }
+        ~Scoped() { mouse_.block_ = previous_; }
+        Scoped(const Scoped&) = delete;
+        Scoped& operator=(const Scoped&) = delete;
+    private:
+        Mouse& mouse_;
+        std::optional<Profile> previous_;
+    };
+    [[nodiscard]] Scoped using_profile(const Profile& p) { return Scoped(*this, p); }
 
     Vec2 position() const { POINT p; GetCursorPos(&p); return {double(p.x), double(p.y)}; }
 
     // target_width: tamanho do elemento-alvo em px (<= 0 usa o do perfil).
     void move_to(int x, int y, double target_width = 0, double speed = 1.0) {
         run(generate_path(position(), {double(x), double(y)}, tuned(target_width, speed), random_seed()));
+    }
+    // Estilo só para este movimento.
+    void move_to(int x, int y, const Profile& style) { Scoped s(*this, style); move_to(x, y); }
+    void move_by(int dx, int dy, const Profile& style) { Scoped s(*this, style); move_by(dx, dy); }
+    void drag_to(int x, int y, const Profile& style, Button b = Button::left) {
+        Scoped s(*this, style); drag_to(x, y, 0, 1.0, b);
+    }
+    void click(int x, int y, const Profile& style, Button b = Button::left) {
+        Scoped s(*this, style); click(x, y, 0, 1.0, b);
     }
     // Movimento relativo (ex.: alvo localizado a partir do centro do FOV).
     void move_by(int dx, int dy, double target_width = 0, double speed = 1.0) {
@@ -586,18 +654,19 @@ public:
         // Gera antes de apertar: parâmetro inválido lança exceção sem deixar o botão preso.
         auto path = generate_path(position(), {double(x), double(y)}, tuned(target_width, speed), random_seed());
         Held held(b);
-        std::this_thread::sleep_for(std::chrono::milliseconds(60));
+        wait(style().click_hold_min, style().click_hold_max);
         run(path);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        wait(style().click_pause_min, style().click_pause_max);
     }
     void click(int x, int y, double target_width = 0, double speed = 1.0, Button b = Button::left) {
         move_to(x, y, target_width, speed);
+        wait(style().click_pause_min, style().click_pause_max);
         click(b);
     }
     // Clica onde o cursor já está.
     void click(Button b = Button::left) {
         Held held(b);
-        std::this_thread::sleep_for(std::chrono::milliseconds(70));
+        wait(style().click_hold_min, style().click_hold_max);
     }
 
     Tracker tracker(double target_width = 0, double speed = 1.0, double lead = 1.0) const {
@@ -665,10 +734,15 @@ public:
 
 private:
     bool relative_;
+    std::optional<Profile> block_;  // estilo do bloco using_profile mais interno
+    Rng timing_{random_seed()};     // tempos de clique
+
+    const Profile& style() const { return block_ ? *block_ : profile_; }
+    void wait(double min_s, double max_s) { precise_sleep(timing_.uniform(min_s, max_s)); }
     Profile tuned(double w, double speed) const {
-        Profile p = profile_;
+        Profile p = style();
         if (w > 0) p.target_width = (std::max)(1.0, w);
-        p.speed = speed * profile_.speed;
+        p.speed *= speed;
         return p;
     }
     void run(const std::vector<Point>& path) const {

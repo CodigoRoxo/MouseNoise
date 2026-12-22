@@ -16,7 +16,8 @@ You say **where** the mouse should end up and MouseNoise takes care of **how**: 
 - **Bell-shaped velocity** (minimum-jerk): speeds up fast, slows down gently
 - **Fitts's law timing**: longer distances and smaller targets take longer
 - **Organic noise** (Perlin), **hand tremor** and **timing jitter**
-- **Overshoot**: sometimes goes past the target and corrects
+- **Misses like a person**: sometimes stops short of the target or goes past it, then corrects
+- **Natural clicks**: the pause before a click and the time the button is held both vary
 - **Final hook**: the slight up or down turn on arrival
 - **Absolute or relative mode**: `SetCursorPos` or deltas (remote desktops, VMs)
 - **Deterministic by seed**: same seed, same path, **in either language**
@@ -108,7 +109,7 @@ for p in generate_path((100, 300), (900, 250), seed=42):
 | `drag_to(x, y, button="left")` | Presses, moves and releases. The button is released even on an error or Ctrl+C. |
 | `path_to(x, y)` | Returns the points only, without moving. |
 
-All of them accept these two options:
+All of them accept these two options, plus `profile` and loose fields ([styles](#choosing-the-movement-style)):
 
 | Option | Effect |
 |---|---|
@@ -116,6 +117,94 @@ All of them accept these two options:
 | `speed` | Multiplier: `2.0` takes half the time, `0.5` twice as long (always between the profile's `min_duration` and `max_duration`, 0.08 s and 2.5 s by default). |
 
 In the constructor, `seed=42` always repeats the same movements, which is handy in tests.
+
+## Choosing the movement style
+
+You pass `(x, y)` and the smoothing is already there. The **style** can be set in four places:
+
+**1. Base**, for the whole project. Create the mouse once and import it from your other files:
+
+```python
+from mousenoise import PROFILES, Mouse
+
+PROFILES["mine"] = PROFILES["natural"].with_(arc_strength=0.18)   # optional: your own named style
+mouse = Mouse(profile="mine", speed=1.2)
+```
+
+**2. On the line**, for that movement only:
+
+```python
+mouse.move_to(800, 400, profile="precise")
+mouse.click(300, 300, speed=0.8, tremor_px=0)      # any profile field works here
+```
+
+**3. In a block**, for everything inside it:
+
+```python
+if filling_a_form:
+    with mouse.using("precise", speed=0.9):
+        mouse.click(400, 250)
+        mouse.click(400, 300)
+else:
+    with mouse.using("fast"):
+        mouse.move_to(1200, 600)
+```
+
+**4. While the program runs**, for example when a key is pressed (here with `pip install pynput`):
+
+```python
+from pynput import keyboard
+
+def on_press(key):
+    if key == keyboard.Key.f8:
+        mouse.profile = "precise"                  # applies from the next movement on
+
+keyboard.Listener(on_press=on_press).start()
+```
+
+The line beats the block, which beats the base. `speed` multiplies: a base of `1.2` with `speed=0.5` on the line gives `0.6`. Complete example: [`styles.py`](python/examples/styles.py).
+
+In C++:
+
+```cpp
+mousenoise::Mouse mouse(mousenoise::profiles::natural());        // base
+mouse.move_to(800, 400, mousenoise::profiles::precise());        // this line only
+{
+    auto block = mouse.using_profile(mousenoise::profiles::fast());
+    mouse.click(300, 300);                                       // this block only
+}
+mouse.set_profile(mousenoise::profiles::lazy());                 // changes the base
+```
+
+### Which style should I use?
+
+| Style | How it moves | 800 px to a 20 px target |
+|---|---|---|
+| `natural` (default) | A person at an everyday pace | ~1.1 s |
+| `precise` | Careful, almost straight, for small targets | ~1.4 s |
+| `fast` | A quick user: curvier, goes past the target more often | ~0.8 s |
+| `lazy` | Unhurried, with more tremor | ~1.7 s |
+| `robotic` | Straight line, no variation | ~1.1 s |
+
+![The five profiles side by side](docs/profiles.svg)
+
+### Most useful settings
+
+| Field | What it changes | `natural` |
+|---|---|---|
+| `speed` | Overall speed | `1.0` |
+| `arc_strength` | How much the path curves (`0` = straight) | `0.12` |
+| `wobble` | Waviness of the path | `0.025` |
+| `tremor_px` | Hand tremor, in px | `0.6` |
+| `overshoot_chance` | Chance of going past the target and coming back | `0.15` |
+| `undershoot_chance` | Chance of stopping short, then finishing | `0.40` |
+| `end_spread` | Varies the landing point inside the target: `0` = always exact, `1` = uses the whole `target_width` | `0` |
+| `click_pause_min` / `click_pause_max` | Pause between arriving and clicking, in s | `0.04` / `0.14` |
+| `click_hold_min` / `click_hold_max` | How long the button is held, in s | `0.06` / `0.13` |
+
+Every field is listed in [SPEC.md §2](SPEC.md#2-perfil) (in Portuguese; field names are in English).
+
+> **Where do the numbers come from?** The pace was tuned to stay close to what mouse studies measure: in ISO 9241-9 tests, people [rarely exceed 5 bits/s](https://yorku.ca/mack/hfes2009.html). `natural` runs at about 4.8. Click timings are an estimate: we found no study with those values.
 
 ## Use cases
 
@@ -187,21 +276,6 @@ Movements are blocking. In a GUI or `asyncio`, run them in another thread:
 await asyncio.to_thread(mouse.move_to, 800, 400)                      # asyncio (Python 3.9+)
 threading.Thread(target=mouse.move_to, args=(800, 400)).start()       # Tkinter, Qt...
 ```
-
-## Profiles
-
-`natural` (default) · `precise` (careful) · `fast` (loose, more overshoot) · `lazy` (slow, small tremor at the end) · `robotic` (everything off)
-
-![The five profiles side by side](docs/profiles.svg)
-
-```python
-from mousenoise import PROFILES, Mouse
-
-mine = PROFILES["natural"].with_(tremor_px=1.2, hook_chance=1.0)
-mouse = Mouse(profile=mine)
-```
-
-Every field is listed in [SPEC.md §2](SPEC.md#2-perfil) (in Portuguese; field names are in English).
 
 ## Backends (Python)
 

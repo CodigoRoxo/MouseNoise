@@ -98,7 +98,7 @@ def profiles():
 
 def hook():
     s = Svg(1000, 470, "A curvinha no final do arraste")
-    p = PROFILES["natural"].with_(overshoot_chance=0, hook_chance=1, hook_min_px=6, hook_max_px=9, tremor_px=0.3)
+    p = PROFILES["natural"].with_(overshoot_chance=0, undershoot_chance=0, hook_chance=1, hook_min_px=6, hook_max_px=9, tremor_px=0.3)
     s.text(24, 62, "Igual à mão humana: na chegada, o cursor dá uma leve virada pra cima ou pra baixo.", 13)
     for i, seed in enumerate([3, 8, 11, 21]):
         y = 120 + i * 85

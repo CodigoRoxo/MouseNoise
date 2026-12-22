@@ -20,6 +20,7 @@ int main(int argc, char** argv) {
               : name == "lazy"    ? profiles::lazy()
               : name == "robotic" ? profiles::robotic()
                                   : profiles::natural();
+    if (name == "spread") p.end_spread = 1.0;  // natural + chegada espalhada
     if (argc >= 9) {
         double w = std::atof(argv[7]);
         if (w > 0) p.target_width = (std::max)(1.0, w);

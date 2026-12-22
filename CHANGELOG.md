@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.0] - 2026-12-22
+
+### Movimento mais humano
+- **Ritmo recalibrado**: os perfis estavam rápidos demais (`natural` a ~7 bits/s e `fast` a ~11, quando pessoas raramente passam de 5). Agora `natural` faz ~4,8, `precise` ~3,8, `fast` ~6,4 e `lazy` ~3. **Os movimentos ficaram mais demorados**; para o ritmo antigo, use `speed=1.5` (`natural`) ou `speed=1.8` (`fast`).
+- **Undershoot** (`undershoot_chance`, `undershoot_min`, `undershoot_max`): parar um pouco antes do alvo e completar, o erro mais comum quando se busca precisão.
+- **Clique variável** (`click_pause_*`, `click_hold_*`): antes a espera era zero e o botão ficava sempre 70 ms apertado.
+- **`end_spread`** (desligado por padrão): varia o ponto de chegada dentro do alvo.
+- `speed` agora acelera também a correção final, que tinha 60 ms fixos.
+- A mesma seed gera trajetórias diferentes das versões anteriores.
+
+### Estilos
+- **Na linha**: `mouse.move_to(x, y, profile="precise", tremor_px=0)`.
+- **No bloco**: `with mouse.using("fast", speed=1.3):`. Em C++, `auto bloco = mouse.using_profile(...)`.
+- **Na base**: `Mouse(profile="natural", speed=1.2)` e troca com o programa rodando por `mouse.profile = "precise"`. Em C++, `mouse.set_profile(...)`.
+- Campo de perfil com nome errado agora mostra as opções.
+
 ## [0.2.0] - 2026-12-22
 
 ### Revisão geral

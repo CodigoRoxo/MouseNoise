@@ -106,6 +106,12 @@ def _validate_profile(p: Profile) -> None:
         raise ValueError("min_duration deve ser > 0 e <= max_duration")
     if not (0.0 <= p.timing_jitter < 1.0):
         raise ValueError(f"timing_jitter deve estar em [0, 1), recebido {p.timing_jitter}")
+    if not (0.0 <= p.undershoot_min <= p.undershoot_max < 1.0):
+        raise ValueError("undershoot_min e undershoot_max devem estar em [0, 1), nessa ordem")
+    if not (0.0 <= p.end_spread <= 1.0):
+        raise ValueError(f"end_spread deve estar em [0, 1], recebido {p.end_spread}")
+    if min(p.click_pause_min, p.click_pause_max, p.click_hold_min, p.click_hold_max) < 0.0:
+        raise ValueError("os tempos de clique não podem ser negativos")
 
 
 def generate_path(
@@ -120,7 +126,8 @@ def generate_path(
     """Gera uma trajetória humanizada de ``start`` até ``end``.
 
     Retorna uma lista de :class:`Point` ``(x, y, t)`` em coordenadas float. O
-    último ponto é sempre exatamente ``end``. Mesma ``seed`` + mesmo perfil =
+    último ponto é sempre exatamente ``end`` (a não ser com ``end_spread`` > 0,
+    que varia a chegada dentro de ``target_width``). Mesma ``seed`` + mesmo perfil =
     mesma trajetória em qualquer linguagem suportada.
 
     ``target_width``: tamanho do elemento-alvo em px (alvos menores => movimento
@@ -143,20 +150,37 @@ def generate_path(
     dist = math.hypot(dx, dy)
     if dist < 0.5:
         return [Point(ex, ey, 0.0)]
-    ux, uy = dx / dist, dy / dist
     rng = Rng(seed)
+
+    if p.end_spread > 0.0:
+        r = p.end_spread * p.target_width * 0.5
+        ox = rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0)
+        oy = rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0)
+        ex += r * ox / 3.0
+        ey += r * oy / 3.0
+        dx, dy = ex - sx, ey - sy
+        dist = math.hypot(dx, dy)
+        if dist < 0.5:
+            return [Point(ex, ey, 0.0)]
+    ux, uy = dx / dist, dy / dist
 
     duration = p.fitts_a + p.fitts_b * math.log2(dist / p.target_width + 1.0)
     duration *= 1.0 + rng.uniform(-p.duration_jitter, p.duration_jitter)
     duration /= p.speed
     duration = min(p.max_duration, max(p.min_duration, duration))
 
-    if dist >= p.overshoot_min_distance and rng.chance(p.overshoot_chance):
-        amt = rng.uniform(p.overshoot_min_px, p.overshoot_max_px)
+    # Sub-movimento principal erra um pouco (passa ou para antes) e um curto corrige.
+    amt = 0.0
+    if dist >= p.overshoot_min_distance:
+        if rng.chance(p.overshoot_chance):
+            amt = rng.uniform(p.overshoot_min_px, p.overshoot_max_px)
+        elif rng.chance(p.undershoot_chance):
+            amt = -dist * rng.uniform(p.undershoot_min, p.undershoot_max)
+    if amt != 0.0:
         side = rng.uniform(-0.5, 0.5) * amt
         aim = (ex + ux * amt - uy * side, ey + uy * amt + ux * side)
         pts = _segment((sx, sy), aim, duration * 0.85, rng, p, False, 1.0, 0.0)
-        corr_dur = min(duration * 0.15 + 0.06, p.max_duration - duration * 0.85)
+        corr_dur = min(duration * 0.15 + 0.06 / p.speed, p.max_duration - duration * 0.85)
         corr = _segment(aim, (ex, ey), corr_dur, rng, p, True, 0.3, pts[-1].t)
         pts.extend(corr[1:])
     else:

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14)
-project(mousenoise VERSION 0.2.0 LANGUAGES CXX)
+project(mousenoise VERSION 0.3.0 LANGUAGES CXX)
 
 add_library(mousenoise INTERFACE)
 add_library(mousenoise::mousenoise ALIAS mousenoise)

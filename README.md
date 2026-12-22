@@ -16,7 +16,8 @@ Você diz **onde** o mouse tem que chegar e o MouseNoise cuida do **como**: em v
 - **Velocidade em sino** (minimum-jerk): acelera rápido e freia devagar
 - **Duração pela Lei de Fitts**: distâncias maiores e alvos menores levam mais tempo
 - **Ruído orgânico** (Perlin noise), **tremor da mão** e **jitter de tempo**
-- **Overshoot**: às vezes passa do alvo e volta corrigindo
+- **Erra como gente**: às vezes para um pouco antes ou passa do alvo, e corrige
+- **Clique natural**: a espera antes de clicar e o tempo com o botão apertado variam
 - **A curvinha no final**: a virada leve pra cima ou pra baixo ao chegar
 - **Modo absoluto ou relativo**: `SetCursorPos` ou deltas (raw input, RDP, VMs)
 - **Determinístico por seed**: mesma seed ⇒ mesma trajetória, **em qualquer linguagem**
@@ -110,7 +111,93 @@ for p in generate_path((100, 300), (900, 250), seed=42):
 | `drag_to(x, y, button="left")` | Aperta, move e solta. O botão é solto mesmo se der erro ou Ctrl+C. |
 | `path_to(x, y)` | Só devolve os pontos, sem mover. |
 
-Todos aceitam `target_width` e `speed` ([o que fazem](#mover-até-um-elemento-encontrado-na-tela)). No construtor, `seed=42` repete sempre os mesmos movimentos, o que ajuda em testes.
+Todos aceitam `target_width` e `speed` ([o que fazem](#mover-até-um-elemento-encontrado-na-tela)), além de `profile` e dos campos soltos ([estilos](#escolhendo-o-estilo-do-movimento)). No construtor, `seed=42` repete sempre os mesmos movimentos, o que ajuda em testes.
+
+## Escolhendo o estilo do movimento
+
+Você passa o `(x, y)` e a suavização já vem pronta. O **estilo** pode ser definido em quatro lugares:
+
+**1. Base**, para o projeto inteiro. Crie o mouse uma vez e importe nos outros arquivos:
+
+```python
+from mousenoise import PROFILES, Mouse
+
+PROFILES["meu"] = PROFILES["natural"].with_(arc_strength=0.18)   # opcional: estilo com nome próprio
+mouse = Mouse(profile="meu", speed=1.2)
+```
+
+**2. Na linha**, só para aquele movimento:
+
+```python
+mouse.move_to(800, 400, profile="precise")
+mouse.click(300, 300, speed=0.8, tremor_px=0)      # qualquer campo do perfil pode ir solto
+```
+
+**3. No bloco**, para tudo que estiver dentro dele:
+
+```python
+if preenchendo_formulario:
+    with mouse.using("precise", speed=0.9):
+        mouse.click(400, 250)
+        mouse.click(400, 300)
+else:
+    with mouse.using("fast"):
+        mouse.move_to(1200, 600)
+```
+
+**4. Com o programa rodando**, por exemplo ao apertar uma tecla (aqui com `pip install pynput`):
+
+```python
+from pynput import keyboard
+
+def ao_apertar(tecla):
+    if tecla == keyboard.Key.f8:
+        mouse.profile = "precise"                  # vale a partir do próximo movimento
+
+keyboard.Listener(on_press=ao_apertar).start()
+```
+
+A linha vence o bloco, que vence a base. `speed` multiplica: base `1.2` com `speed=0.5` na linha dá `0.6`. Exemplo completo: [`styles.py`](python/examples/styles.py).
+
+Em C++:
+
+```cpp
+mousenoise::Mouse mouse(mousenoise::profiles::natural());        // base
+mouse.move_to(800, 400, mousenoise::profiles::precise());        // só nesta linha
+{
+    auto bloco = mouse.using_profile(mousenoise::profiles::fast());
+    mouse.click(300, 300);                                       // só neste bloco
+}
+mouse.set_profile(mousenoise::profiles::lazy());                 // troca a base
+```
+
+### Qual estilo usar?
+
+| Estilo | Como se move | 800 px até um alvo de 20 px |
+|---|---|---|
+| `natural` (padrão) | Uma pessoa no ritmo do dia a dia | ~1,1 s |
+| `precise` | Cuidadoso, quase reto, para alvos pequenos | ~1,4 s |
+| `fast` | Usuário rápido, mais curvo, passa mais do alvo | ~0,8 s |
+| `lazy` | Sem pressa, com mais tremor | ~1,7 s |
+| `robotic` | Linha reta, sem variação | ~1,1 s |
+
+### Ajustes mais úteis
+
+| Campo | O que muda | `natural` |
+|---|---|---|
+| `speed` | Velocidade geral | `1.0` |
+| `arc_strength` | Quanto a trajetória curva (`0` = reta) | `0.12` |
+| `wobble` | Ondulação do caminho | `0.025` |
+| `tremor_px` | Tremor da mão, em px | `0.6` |
+| `overshoot_chance` | Chance de passar do alvo e voltar | `0.15` |
+| `undershoot_chance` | Chance de parar antes e completar | `0.40` |
+| `end_spread` | Varia o ponto de chegada dentro do alvo: `0` = sempre exato, `1` = usa todo o `target_width` | `0` |
+| `click_pause_min` / `click_pause_max` | Espera entre chegar e clicar, em s | `0.04` / `0.14` |
+| `click_hold_min` / `click_hold_max` | Tempo com o botão apertado, em s | `0.06` / `0.13` |
+
+> **De onde vêm os números?** O ritmo foi ajustado para ficar perto do que estudos com mouse medem: em testes no padrão ISO 9241-9, as pessoas [raramente passam de 5 bits/s](https://yorku.ca/mack/hfes2009.html). O `natural` faz cerca de 4,8. Os tempos de clique são uma estimativa: não achamos um estudo com esses valores.
+
+## Mais exemplos
 
 ### Navegador (Playwright)
 
@@ -362,7 +449,7 @@ Backends Python: `Win32Backend` (padrão no Windows), `PynputBackend`, `PyAutoGU
 
 ## Perfis
 
-`natural` (padrão) · `precise` (cuidadoso) · `fast` (solto, mais overshoot) · `lazy` (lento, tremidinha no final) · `robotic` (tudo desligado)
+Quando usar cada um: [Qual estilo usar?](#qual-estilo-usar)
 
 ![perfis](docs/profiles.svg)
 
