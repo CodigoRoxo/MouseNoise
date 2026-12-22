@@ -90,8 +90,9 @@ def test_lround_half_edge_cases():
     from mousenoise.path import lround
     assert lround(0.5) == 1
     assert lround(-0.5) == -1
-    assert lround(math.nextafter(0.5, 0.0)) == 0
-    assert lround(-math.nextafter(0.5, 0.0)) == 0
+    just_below = 0.49999999999999994  # math.nextafter(0.5, 0.0), que só existe no Python 3.9+
+    assert lround(just_below) == 0
+    assert lround(-just_below) == 0
 
 
 def test_mouse_seed_starts_at_given_value_and_multiplies_speed():
@@ -221,3 +222,108 @@ def test_tracker_combined_drift_and_anti_flicker():
         hm.observe_position((i * 16.0, 0.0), 0.008)  # 2000 px/s
     assert hm.velocity()[0] > 1500.0
     assert hm.speed_multiplier() > 1.3
+
+
+def _recorder(**kw):
+    """Mouse que grava os eventos em vez de tocar no cursor de verdade."""
+    log = []
+    backend = CallbackBackend(move=lambda x, y: log.append(("move", x, y)),
+                              press=lambda b: log.append(("down", b)),
+                              release=lambda b: log.append(("up", b)))
+    return Mouse(backend, profile="fast", seed=1, **kw), log
+
+
+def test_click_and_drag_event_order():
+    m, log = _recorder()
+    m.click(120, 80, button="right")
+    assert log[-3:] == [("move", 120, 80), ("down", "right"), ("up", "right")]
+    log.clear()
+    m.drag_to(10, 10)
+    assert log[0] == ("down", "left") and log[-2:] == [("move", 10, 10), ("up", "left")]
+    log.clear()
+    m.click()
+    assert log == [("down", "left"), ("up", "left")]
+
+
+def test_click_with_only_one_coordinate_is_an_error():
+    m, log = _recorder()
+    with pytest.raises(ValueError):
+        m.click(300)
+    assert log == []
+
+
+@pytest.mark.parametrize("action", [lambda m: m.click(), lambda m: m.drag_to(200, 200)])
+def test_button_is_released_when_interrupted(action, monkeypatch):
+    def interrupt(_):
+        raise KeyboardInterrupt
+
+    m, log = _recorder()
+    monkeypatch.setattr("mousenoise.mouse.time.sleep", interrupt)
+    with pytest.raises(KeyboardInterrupt):
+        action(m)
+    assert log[0] == ("down", "left") and log[-1] == ("up", "left")
+
+
+def test_invalid_drag_never_presses_the_button():
+    m, log = _recorder()
+    with pytest.raises(ValueError):
+        m.drag_to(200, 200, speed=-1)
+    assert log == []
+
+
+def test_constructor_mistakes_fail_early():
+    with pytest.raises(TypeError):
+        Mouse("natural")
+    with pytest.raises(ValueError):
+        Mouse(CallbackBackend(move=lambda x, y: None), profile="natrual")
+
+
+@pytest.mark.parametrize("bad", [math.nan, math.inf, -math.inf])
+def test_non_finite_values_are_rejected(bad):
+    with pytest.raises(ValueError):
+        generate_path((0, 0), (bad, 5))
+    with pytest.raises(ValueError):
+        generate_path((bad, 0), (5, 5))
+    with pytest.raises(ValueError):
+        generate_path((0, 0), (500, 5), speed=bad)
+
+
+def test_overshoot_respects_max_duration():
+    p = PROFILES["natural"].with_(max_duration=0.5, overshoot_chance=1.0)
+    for seed in range(50):
+        assert generate_path((0, 0), (1500, 700), p, seed)[-1].t <= 0.5 + 1e-9
+
+
+def test_play_is_evenly_spaced():
+    # time.sleep() do Windows antes do Python 3.11 soltava os pontos em rajadas (<1 ms).
+    import time
+
+    from mousenoise import play
+    times = []
+    play(generate_path((0, 0), (1200, 300), "robotic", 1),
+         CallbackBackend(move=lambda x, y: times.append(time.perf_counter())))
+    gaps = [b - a for a, b in zip(times, times[1:])]
+    assert sum(g < 0.001 for g in gaps) < len(gaps) * 0.2
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="só Windows")
+def test_win32_backend_calls():
+    from mousenoise import Win32Backend
+
+    class FakeUser32:
+        def __init__(self):
+            self.calls = []
+
+        def __getattr__(self, name):
+            return lambda *a: self.calls.append((name, *a))
+
+    b = Win32Backend()
+    b._u = fake = FakeUser32()
+    b.move(5, 6)
+    b.move_relative(-3, 4)
+    b.press("right")
+    b.release("right")
+    assert fake.calls == [("SetCursorPos", 5, 6), ("mouse_event", 0x0001, -3, 4, 0, 0),
+                          ("mouse_event", 0x0008, 0, 0, 0, 0), ("mouse_event", 0x0010, 0, 0, 0, 0)]
+    with pytest.raises(ValueError):
+        b.press("esquerdo")

@@ -67,7 +67,9 @@ Presets: `natural`, `precise`, `fast`, `lazy`, `robotic` (ver implementações).
 
 Invariantes obrigatórios em `generate_path`: `speed > 0`, `sample_rate > 0`,
 `target_width > 0`, `min_duration > 0`, `max_duration >= min_duration` e
-`0 <= timing_jitter < 1`.
+`0 <= timing_jitter < 1`. Todos os campos do perfil e as coordenadas de `start` e
+`end` devem ser finitos (sem NaN/infinito). `settle_time` soma ao tempo total,
+além de `max_duration`.
 
 ## 3. generate_path(start, end, profile, seed)
 
@@ -82,7 +84,8 @@ se D >= overshoot_min_distance E rng.chance(overshoot_chance):
     side = rng.uniform(-0.5, 0.5) · amt
     aim  = end + u·amt + perp(u)·side              perp(u) = (-u.y, u.x)
     pts  = segment(start, aim, dur·0.85, hook=não, escala=1,   t0=0)
-    corr = segment(aim,   end, dur·0.15 + 0.06, hook=sim, escala=0.3, t0=último t)
+    dc   = min(dur·0.15 + 0.06, max_duration - dur·0.85)          # nunca passa de max_duration
+    corr = segment(aim,   end, dc, hook=sim, escala=0.3, t0=último t)
     pts += corr sem o primeiro ponto
 senão:
     pts = segment(start, end, dur, hook=sim, escala=1, t0=0)

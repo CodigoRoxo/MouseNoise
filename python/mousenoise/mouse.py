@@ -54,11 +54,16 @@ class Win32Backend:
     def move_relative(self, dx, dy):
         self._u.mouse_event(0x0001, int(dx), int(dy), 0, 0)  # MOUSEEVENTF_MOVE
 
+    def _button(self, button, i):
+        if button not in self._FLAGS:
+            raise ValueError(f"Botão desconhecido {button!r}. Opções: {sorted(self._FLAGS)}")
+        self._u.mouse_event(self._FLAGS[button][i], 0, 0, 0, 0)
+
     def press(self, button="left"):
-        self._u.mouse_event(self._FLAGS[button][0], 0, 0, 0, 0)
+        self._button(button, 0)
 
     def release(self, button="left"):
-        self._u.mouse_event(self._FLAGS[button][1], 0, 0, 0, 0)
+        self._button(button, 1)
 
 
 class PynputBackend:
@@ -152,10 +157,23 @@ def default_backend() -> Backend:
     for cls in (PynputBackend, PyAutoGUIBackend):
         try:
             return cls()
-        except ImportError:
+        except Exception:  # não instalado, ou instalado mas sem tela (ex.: Linux sem DISPLAY)
             continue
     raise RuntimeError("Nenhum backend disponível: instale 'pynput' ou 'pyautogui', "
                        "ou passe um CallbackBackend.")
+
+
+# Antes do Python 3.11, time.sleep() no Windows só acorda a cada ~15,6 ms: os pontos
+# (8 ms) sairiam em rajadas. Nesse caso, o trecho final da espera é ativo.
+_COARSE_SLEEP = 0.016 if sys.platform == "win32" and sys.version_info < (3, 11) else 0.0
+
+
+def _sleep_until(due: float) -> None:
+    delay = due - time.perf_counter()
+    if delay > _COARSE_SLEEP:
+        time.sleep(delay - _COARSE_SLEEP)
+    while time.perf_counter() < due:
+        time.sleep(0)
 
 
 def play(path: Sequence[Point], backend: Backend) -> None:
@@ -163,9 +181,7 @@ def play(path: Sequence[Point], backend: Backend) -> None:
     t0 = time.perf_counter()
     last = None
     for p in path:
-        delay = t0 + p.t - time.perf_counter()
-        if delay > 0:
-            time.sleep(delay)
+        _sleep_until(t0 + p.t)
         xy = (lround(p.x), lround(p.y))
         if xy != last:
             backend.move(*xy)
@@ -176,9 +192,7 @@ def play_relative(path: Sequence[Point], backend: Backend) -> None:
     """Reproduz a trajetória enviando deslocamentos relativos (raw input)."""
     t0 = time.perf_counter()
     for dx, dy, t in to_deltas(path):
-        delay = t0 + t - time.perf_counter()
-        if delay > 0:
-            time.sleep(delay)
+        _sleep_until(t0 + t)
         backend.move_relative(dx, dy)
 
 
@@ -196,6 +210,9 @@ class Mouse:
         """``relative=True`` envia deslocamentos (mouse_event/SendInput relativo)
         em vez de posicionar o cursor — necessário em jogos com raw input,
         RDP e VMs, onde ``SetCursorPos`` é ignorado."""
+        if isinstance(backend, (str, Profile)):
+            raise TypeError("o 1º argumento é o backend; para o perfil use Mouse(profile=...)")
+        get_profile(profile)  # nome de perfil errado falha aqui, não no 1º movimento
         self.backend = backend or default_backend()
         self.relative = relative
         self.profile = profile
@@ -238,21 +255,28 @@ class Mouse:
             play([Point(p.x + ox, p.y + oy, p.t) for p in path], self.backend)
 
     def drag_to(self, x: float, y: float, button: str = "left", **kw) -> None:
-        self.backend.press(button)
-        time.sleep(0.06)
+        """Arrasta da posição atual até (x, y) com ``button`` pressionado."""
+        path = self.path_to(x, y, **kw)  # parâmetro inválido falha antes de apertar o botão
         try:
-            self.move_to(x, y, **kw)
+            self.backend.press(button)
+            time.sleep(0.06)
+            self._run(path)
             time.sleep(0.05)
         finally:
             self.backend.release(button)
 
     def click(self, x: Optional[float] = None, y: Optional[float] = None, button: str = "left",
               **kw) -> None:
-        if x is not None and y is not None:
+        """Move até (x, y) e clica. Sem coordenadas, clica onde o cursor já está."""
+        if (x is None) != (y is None):
+            raise ValueError("passe x e y juntos, ou nenhum dos dois para clicar no lugar")
+        if x is not None:
             self.move_to(x, y, **kw)
-        self.backend.press(button)
-        time.sleep(0.07)
-        self.backend.release(button)
+        try:
+            self.backend.press(button)
+            time.sleep(0.07)
+        finally:
+            self.backend.release(button)
 
     def tracker(self, start: Optional[Sequence[float]] = None,
                 target_width: Optional[float] = None,

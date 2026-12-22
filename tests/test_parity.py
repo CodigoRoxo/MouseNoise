@@ -3,6 +3,7 @@
 Requer o binário cpp/build/dump_path(.exe); o teste é pulado se não existir.
 """
 
+import os
 import pathlib
 import subprocess
 import sys
@@ -14,7 +15,14 @@ sys.path.insert(0, str(ROOT / "python"))
 
 from mousenoise import generate_path  # noqa: E402
 
-EXE = next((p for p in [ROOT / "cpp/build/dump_path.exe", ROOT / "cpp/build/dump_path"] if p.exists()), None)
+# build.ps1/Makefile geram em build/; o CMake com Visual Studio, em build/Release/.
+EXE = max((p for d in ["cpp/build", "cpp/build/Release"] for n in ["dump_path.exe", "dump_path"]
+           for p in [ROOT / d / n] if p.is_file()), key=lambda p: p.stat().st_mtime, default=None)
+
+
+def test_cpp_binary_exists_on_ci():
+    # Sem isto, um build quebrado faria a paridade ser pulada em silêncio no CI.
+    assert EXE is not None or not os.environ.get("CI")
 
 CASES = [
     (prof, seed, s, e)

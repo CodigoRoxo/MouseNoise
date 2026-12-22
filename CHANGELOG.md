@@ -1,6 +1,16 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.0] - 2026-12-22
+
+### Revisão geral
+- **Movimento em rajadas no Windows com Python 3.8 a 3.10**: `time.sleep()` só acordava a cada ~15,6 ms e os pontos saíam em grupos. A espera agora é precisa nessas versões.
+- **Botão preso**: `click` e `drag_to` soltam o botão mesmo com Ctrl+C ou erro no meio (Python e C++). Parâmetro inválido em `drag_to` falha antes de apertar.
+- **`click(x)` sem `y`** agora é erro, em vez de clicar onde o cursor estiver.
+- **NaN e infinito** são recusados em coordenadas e campos do perfil (Python e C++).
+- **`max_duration`** vale também com overshoot, que passava do limite em até 60 ms. Para a mesma seed, só mudam trajetórias que estouravam o limite.
+- **Erros mais claros** em `Mouse("natural")` (use `profile=`), perfil inexistente e botão desconhecido. No Linux sem tela, a escolha automática do backend não quebra mais.
+- **C++**: `click` e `drag_to` aceitam `Button::left/right/middle`, e `click()` sem coordenadas clica no lugar.
+- **Projeto**: README em inglês, exemplo com Playwright, tipos publicados (`py.typed`), licença no pacote e testes automáticos em Windows, Linux e macOS.
 
 ### Adicionado
 - **`Tracker` para alvos em movimento (Python e C++17, SPEC §3.3)**: controlador em malha fechada que preserva o vetor velocidade instantânea `(vx, vy)` quando o alvo muda de posição, aplica vento 2D + voltinha na chegada, filtro anti-flickering (`< 2 px`), `initial_velocity` e projeta o ponto futuro `(aim_x, aim_y)` a partir da velocidade estimada `(vgx, vgy)` do alvo.

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import os
+from dataclasses import fields
 from typing import NamedTuple, Optional, Sequence
 
 from .noise import Noise1D, Rng
@@ -92,6 +93,9 @@ def _segment(a, b, dur, rng: Rng, p: Profile, allow_hook: bool, scale: float, t0
 
 
 def _validate_profile(p: Profile) -> None:
+    for f in fields(p):
+        if not math.isfinite(getattr(p, f.name)):
+            raise ValueError(f"{f.name} deve ser um número finito, recebido {getattr(p, f.name)}")
     if p.speed <= 0.0:
         raise ValueError(f"speed deve ser > 0, recebido {p.speed}")
     if p.sample_rate <= 0.0:
@@ -133,6 +137,8 @@ def generate_path(
         seed = int.from_bytes(os.urandom(8), "little")
     sx, sy = float(start[0]), float(start[1])
     ex, ey = float(end[0]), float(end[1])
+    if not all(map(math.isfinite, (sx, sy, ex, ey))):
+        raise ValueError(f"start e end devem ser finitos, recebido {(sx, sy)} -> {(ex, ey)}")
     dx, dy = ex - sx, ey - sy
     dist = math.hypot(dx, dy)
     if dist < 0.5:
@@ -150,7 +156,8 @@ def generate_path(
         side = rng.uniform(-0.5, 0.5) * amt
         aim = (ex + ux * amt - uy * side, ey + uy * amt + ux * side)
         pts = _segment((sx, sy), aim, duration * 0.85, rng, p, False, 1.0, 0.0)
-        corr = _segment(aim, (ex, ey), duration * 0.15 + 0.06, rng, p, True, 0.3, pts[-1].t)
+        corr_dur = min(duration * 0.15 + 0.06, p.max_duration - duration * 0.85)
+        corr = _segment(aim, (ex, ey), corr_dur, rng, p, True, 0.3, pts[-1].t)
         pts.extend(corr[1:])
     else:
         pts = _segment((sx, sy), (ex, ey), duration, rng, p, True, 1.0, 0.0)

@@ -4,12 +4,28 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "mousenoise"
-version = "0.1.0"
-description = "Movimento de mouse humanizado: curvas, ruído, tremor, overshoot e a curvinha no final."
+version = "0.2.0"
+description = "Humanized mouse movement: natural curves, organic noise and human timing. Zero dependencies."
 readme = "README.md"
 license = {text = "MIT"}
 requires-python = ">=3.8"
 dependencies = []
+authors = [{name = "Código Roxo"}]
+keywords = ["mouse", "automation", "humanized", "bezier", "fitts-law", "perlin-noise", "ui-testing"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Natural Language :: Portuguese (Brazilian)",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Typing :: Typed",
+]
+
+[project.urls]
+Homepage = "https://github.com/CodigoRoxo/MouseNoise"
+Changelog = "https://github.com/CodigoRoxo/MouseNoise/blob/main/CHANGELOG.md"
+Issues = "https://github.com/CodigoRoxo/MouseNoise/issues"
 
 [project.optional-dependencies]
 pynput = ["pynput"]
@@ -17,3 +33,6 @@ pyautogui = ["pyautogui"]
 
 [tool.setuptools]
 packages = ["mousenoise"]
+
+[tool.setuptools.package-data]
+mousenoise = ["py.typed"]

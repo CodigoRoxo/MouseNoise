@@ -1,0 +1,244 @@
+<p align="center"><img src="assets/logo.png" alt="MouseNoise" width="600"></p>
+
+# MouseNoise
+
+[Português](README.md) · **English**
+
+[![tests](https://github.com/CodigoRoxo/MouseNoise/actions/workflows/tests.yml/badge.svg)](https://github.com/CodigoRoxo/MouseNoise/actions/workflows/tests.yml)
+
+**Humanized mouse movement, with the same logic in Python and C++.**
+
+You say **where** the mouse should end up and MouseNoise takes care of **how**: instead of teleporting or moving in a straight line, it generates paths like the ones a real hand makes.
+
+![Sample paths: the natural and fast profiles next to a robotic straight line](docs/preview.svg)
+
+- **Natural arc** (cubic Bézier)
+- **Bell-shaped velocity** (minimum-jerk): speeds up fast, slows down gently
+- **Fitts's law timing**: longer distances and smaller targets take longer
+- **Organic noise** (Perlin), **hand tremor** and **timing jitter**
+- **Overshoot**: sometimes goes past the target and corrects
+- **Final hook**: the slight up or down turn on arrival
+- **Absolute or relative mode**: `SetCursorPos` or deltas (remote desktops, VMs)
+- **Deterministic by seed**: same seed, same path, **in either language**
+- **Zero dependencies**
+
+| Language | Where |
+|---|---|
+| Python 3.8+ | [`python/`](python/) |
+| C++17, header-only | [`cpp/include/mousenoise/mousenoise.hpp`](cpp/include/mousenoise/mousenoise.hpp) |
+
+<details>
+<summary><b>📸 See each feature in action</b> (captions in Portuguese)</summary>
+
+![25 different paths between the same two points](docs/variety.svg)
+![The hook at the end of a movement](docs/hook.svg)
+![Overshoot and correction](docs/overshoot.svg)
+![Velocity profile](docs/velocity.svg)
+
+</details>
+
+## Installation
+
+### Python (3.8 or newer)
+
+```bash
+pip install "git+https://github.com/CodigoRoxo/MouseNoise.git#subdirectory=python"
+```
+
+No Git installed? Use the zip:
+
+```bash
+pip install "https://github.com/CodigoRoxo/MouseNoise/archive/refs/heads/main.zip#subdirectory=python"
+```
+
+| System | What else you need |
+|---|---|
+| Windows | Nothing. |
+| macOS | `pip install pynput`, then allow your terminal in *Settings → Privacy & Security → Accessibility*. |
+| Linux (X11) | `pip install pynput`. Wayland usually blocks programs that move the cursor. |
+| Browser, engine or any other API | Nothing: plug in your own functions with [`CallbackBackend`](#browser-playwright). |
+
+### C++17
+
+The simplest way is to **copy [`mousenoise.hpp`](cpp/include/mousenoise/mousenoise.hpp) into your project** and use `#include "mousenoise.hpp"`. With CMake, the include has a folder (`#include "mousenoise/mousenoise.hpp"`):
+
+```cmake
+add_subdirectory(MouseNoise/cpp)
+target_link_libraries(your_app PRIVATE mousenoise::mousenoise)
+```
+
+## Quick start
+
+```python
+from mousenoise import Mouse
+
+mouse = Mouse(profile="natural")
+mouse.move_to(800, 400)
+mouse.click(300, 300)
+mouse.click(300, 300, button="right")
+mouse.drag_to(1200, 420)          # drags from the current position to the point
+```
+```cpp
+#include "mousenoise.hpp"
+
+int main() {
+    mousenoise::Mouse mouse(mousenoise::profiles::natural());   // the Mouse class is Windows-only
+    mouse.move_to(800, 400);
+    mouse.click(300, 300);
+    mouse.drag_to(1200, 420);
+}
+```
+
+Want to see it work **without moving your mouse**? Ask for the points only:
+
+```python
+from mousenoise import generate_path
+
+for p in generate_path((100, 300), (900, 250), seed=42):
+    print(f"{p.t:.3f}s  x={p.x:.1f}  y={p.y:.1f}")
+```
+
+### `Mouse` methods (Python)
+
+| Method | What it does |
+|---|---|
+| `move_to(x, y)` | Moves to a point on the screen. |
+| `move_by(dx, dy)` | Moves from wherever the cursor is. |
+| `click(x, y, button="left")` | Moves and clicks. Without `x` and `y`, clicks in place. |
+| `drag_to(x, y, button="left")` | Presses, moves and releases. The button is released even on an error or Ctrl+C. |
+| `path_to(x, y)` | Returns the points only, without moving. |
+
+All of them accept these two options:
+
+| Option | Effect |
+|---|---|
+| `target_width` | Target size in px (default 20). Smaller targets take longer (Fitts's law). |
+| `speed` | Multiplier: `2.0` takes half the time, `0.5` twice as long (always between the profile's `min_duration` and `max_duration`, 0.08 s and 2.5 s by default). |
+
+In the constructor, `seed=42` always repeats the same movements, which is handy in tests.
+
+## Use cases
+
+### Desktop automation
+
+If you know the size of the element, pass it so the timing fits the target:
+
+```python
+x, y, w, h = find_button()        # your own detection
+mouse.click(x + w / 2, y + h / 2, target_width=min(w, h))
+```
+
+### Browser (Playwright)
+
+`CallbackBackend` connects MouseNoise to any API. Here the events go straight to the page, headless mode included, and your computer's mouse stays free:
+
+```python
+from mousenoise import CallbackBackend, Mouse
+
+mouse = Mouse(CallbackBackend(
+    move=page.mouse.move,
+    press=lambda button: page.mouse.down(button=button),
+    release=lambda button: page.mouse.up(button=button),
+))
+box = page.locator("button").bounding_box()
+mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2,
+            target_width=min(box["width"], box["height"]))
+```
+
+Complete, ready-to-run example: [`playwright_click.py`](python/examples/playwright_click.py).
+
+### Remote desktops and VMs (relative mode)
+
+Some of them ignore absolute positioning. With `relative=True`, the path becomes integer deltas that add up exactly to the destination:
+
+```python
+mouse = Mouse(profile="natural", relative=True)
+mouse.move_by(250, -40)
+```
+```cpp
+mousenoise::Mouse mouse(mousenoise::profiles::natural(), /*relative=*/true);
+mouse.move_by(250, -40);
+```
+
+### Just the points: animations, demos, research
+
+```python
+from mousenoise import generate_path, to_deltas
+
+path = generate_path((100, 300), (900, 250), profile="fast", seed=42, target_width=24, speed=1.2)
+for p in path:
+    print(p.t, p.x, p.y)
+for dx, dy, t in to_deltas(path):
+    print(t, dx, dy)
+```
+```cpp
+auto path = mousenoise::generate_path({100, 300}, {900, 250}, mousenoise::profiles::fast(), 42, 24, 1.2);
+mousenoise::play(path, [](int x, int y) { /* your API */ });
+mousenoise::play_relative(path, [](int dx, int dy) { /* your API */ });
+```
+
+`generate_path` and `play` work on any platform in C++ too.
+
+### Without blocking your program
+
+Movements are blocking. In a GUI or `asyncio`, run them in another thread:
+
+```python
+await asyncio.to_thread(mouse.move_to, 800, 400)                      # asyncio (Python 3.9+)
+threading.Thread(target=mouse.move_to, args=(800, 400)).start()       # Tkinter, Qt...
+```
+
+## Profiles
+
+`natural` (default) · `precise` (careful) · `fast` (loose, more overshoot) · `lazy` (slow, small tremor at the end) · `robotic` (everything off)
+
+![The five profiles side by side](docs/profiles.svg)
+
+```python
+from mousenoise import PROFILES, Mouse
+
+mine = PROFILES["natural"].with_(tremor_px=1.2, hook_chance=1.0)
+mouse = Mouse(profile=mine)
+```
+
+Every field is listed in [SPEC.md §2](SPEC.md#2-perfil) (in Portuguese; field names are in English).
+
+## Backends (Python)
+
+`Win32Backend` (default on Windows), `PynputBackend`, `PyAutoGUIBackend` and `CallbackBackend` (your own `move`, `position`, `press`, `release` and `move_relative`). To choose one: `Mouse(PynputBackend())`.
+
+## Known limitations
+
+- **Blocking:** `move_to`, `click`, `drag_to` and `play` hold the current thread until they finish.
+- **The C++ `Mouse` class is Windows-only.** Elsewhere, use `generate_path` + `play`.
+- **Overshoot goes a few pixels past the target.** For targets right at the screen edge this can get in the way, especially in relative mode. Turn it off with `PROFILES["natural"].with_(overshoot_chance=0)`.
+- **Relative mode on the desktop:** with "Enhance pointer precision" on, Windows accelerates the deltas and the cursor won't stop at the exact point. On the desktop, use absolute mode (the default).
+- **Several monitors with different scaling:** Windows may convert coordinates between them. Check the point before clicking.
+
+## How it works
+
+The algorithm is described in **[SPEC.md](SPEC.md)** (in Portuguese). Python and C++ use the same RNG (SplitMix64) in the same order, and a parity test compares them point by point. Want to port it to JS, C# or Rust? Follow the SPEC and add your port to `tests/test_parity.py`. PRs are welcome!
+
+Running the tests on Windows (with Visual Studio):
+
+```powershell
+./cpp/build.ps1
+python -m pip install pytest
+python -m pytest tests
+```
+
+On Linux and macOS, build the C++ part with CMake before running `pytest`:
+
+```bash
+cmake -S cpp -B cpp/build -DCMAKE_BUILD_TYPE=Release && cmake --build cpp/build
+```
+
+No test touches your mouse.
+
+## Responsible use
+
+For personal automation, interface testing, demos, accessibility and research. Respect terms of use: many online games and platforms forbid input automation.
+
+## License
+
+[MIT](LICENSE)

@@ -14,6 +14,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <initializer_list>
 #include <optional>
 #include <random>
 #include <stdexcept>
@@ -206,6 +207,14 @@ inline uint64_t random_seed() {
 }
 
 inline void validate_profile(const Profile& p) {
+    for (double v : {p.fitts_a, p.fitts_b, p.target_width, p.duration_jitter, p.min_duration,
+                     p.max_duration, p.sample_rate, p.timing_jitter, p.speed, p.arc_strength,
+                     p.arc_same_side, p.wobble, p.wobble_max_px, p.wobble_frequency, p.tremor_px,
+                     p.peak_velocity_at, p.overshoot_chance, p.overshoot_min_px, p.overshoot_max_px,
+                     p.overshoot_min_distance, p.hook_chance, p.hook_min_px, p.hook_max_px,
+                     p.hook_fraction, p.settle_time}) {
+        if (!std::isfinite(v)) throw std::invalid_argument("todo campo do perfil deve ser finito");
+    }
     if (p.speed <= 0.0) throw std::invalid_argument("speed deve ser > 0");
     if (p.sample_rate <= 0.0) throw std::invalid_argument("sample_rate deve ser > 0");
     if (p.target_width <= 0.0) throw std::invalid_argument("target_width deve ser > 0");
@@ -219,6 +228,9 @@ inline void validate_profile(const Profile& p) {
 
 inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, uint64_t seed) {
     validate_profile(p);
+    if (!std::isfinite(start.x) || !std::isfinite(start.y) || !std::isfinite(end.x) || !std::isfinite(end.y)) {
+        throw std::invalid_argument("start e end devem ser finitos");
+    }
     double dx = end.x - start.x, dy = end.y - start.y;
     double dist = std::hypot(dx, dy);
     if (dist < 0.5) return {{end.x, end.y, 0.0}};
@@ -236,7 +248,8 @@ inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, 
         double side = rng.uniform(-0.5, 0.5) * amt;
         Vec2 aim{end.x + ux * amt - uy * side, end.y + uy * amt + ux * side};
         pts = detail::segment(start, aim, duration * 0.85, rng, p, false, 1.0, 0.0);
-        auto corr = detail::segment(aim, end, duration * 0.15 + 0.06, rng, p, true, 0.3, pts.back().t);
+        double corr_dur = (std::min)(duration * 0.15 + 0.06, p.max_duration - duration * 0.85);
+        auto corr = detail::segment(aim, end, corr_dur, rng, p, true, 0.3, pts.back().t);
         pts.insert(pts.end(), corr.begin() + 1, corr.end());
     } else {
         pts = detail::segment(start, end, duration, rng, p, true, 1.0, 0.0);
@@ -547,6 +560,8 @@ inline void play_relative(const std::vector<Point>& path, const MoveFn& move_rel
 #endif
 
 namespace mousenoise {
+enum class Button { left, right, middle };
+
 class Mouse {
 public:
     // relative=true envia deslocamentos (SendInput MOUSEEVENTF_MOVE) em vez de
@@ -566,18 +581,23 @@ public:
         if (!relative_) { Vec2 o = position(); for (auto& p : path) { p.x += o.x; p.y += o.y; } }
         run(path);
     }
-    void drag_to(int x, int y, double target_width = 0, double speed = 1.0) {
-        button(MOUSEEVENTF_LEFTDOWN);
+    // Arrasta da posição atual até (x, y) com o botão pressionado.
+    void drag_to(int x, int y, double target_width = 0, double speed = 1.0, Button b = Button::left) {
+        // Gera antes de apertar: parâmetro inválido lança exceção sem deixar o botão preso.
+        auto path = generate_path(position(), {double(x), double(y)}, tuned(target_width, speed), random_seed());
+        Held held(b);
         std::this_thread::sleep_for(std::chrono::milliseconds(60));
-        move_to(x, y, target_width, speed);
+        run(path);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        button(MOUSEEVENTF_LEFTUP);
     }
-    void click(int x, int y, double target_width = 0, double speed = 1.0) {
+    void click(int x, int y, double target_width = 0, double speed = 1.0, Button b = Button::left) {
         move_to(x, y, target_width, speed);
-        button(MOUSEEVENTF_LEFTDOWN);
+        click(b);
+    }
+    // Clica onde o cursor já está.
+    void click(Button b = Button::left) {
+        Held held(b);
         std::this_thread::sleep_for(std::chrono::milliseconds(70));
-        button(MOUSEEVENTF_LEFTUP);
     }
 
     Tracker tracker(double target_width = 0, double speed = 1.0, double lead = 1.0) const {
@@ -659,6 +679,20 @@ private:
         INPUT in{}; in.type = INPUT_MOUSE; in.mi.dx = dx; in.mi.dy = dy;
         in.mi.dwFlags = MOUSEEVENTF_MOVE; SendInput(1, &in, sizeof(INPUT));
     }
+    // Aperta ao construir e solta ao destruir, inclusive se algo lançar exceção no meio.
+    struct Held {
+        explicit Held(Button b) : b_(b) {
+            button(b == Button::left ? MOUSEEVENTF_LEFTDOWN
+                 : b == Button::right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_MIDDLEDOWN);
+        }
+        ~Held() {
+            button(b_ == Button::left ? MOUSEEVENTF_LEFTUP
+                 : b_ == Button::right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_MIDDLEUP);
+        }
+        Held(const Held&) = delete;
+        Held& operator=(const Held&) = delete;
+        Button b_;
+    };
     static void button(DWORD flag) {
         INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = flag; SendInput(1, &in, sizeof(INPUT));
     }
