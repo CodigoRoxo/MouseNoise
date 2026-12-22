@@ -181,6 +181,32 @@ mouse.set_profile(mousenoise::profiles::lazy());                 // troca a base
 | `lazy` | Sem pressa, com mais tremor | ~1,7 s |
 | `robotic` | Linha reta, sem variação | ~1,1 s |
 
+### Receita: o mais realista possível
+
+O `natural` já vem calibrado. Para ir além, informe o tamanho real do alvo, deixe o ponto de chegada variar e dê um tempo entre as ações, como quem está lendo a tela:
+
+```python
+import random
+import time
+
+from mousenoise import PROFILES, Mouse
+
+PROFILES["realista"] = PROFILES["natural"].with_(end_spread=0.7)
+mouse = Mouse(profile="realista")                  # sem seed: cada execução sai diferente
+
+def clicar(x, y, w, h):
+    """x, y, w, h: posição e tamanho do elemento na tela."""
+    mouse.click(x + w / 2, y + h / 2, target_width=min(w, h))
+    time.sleep(random.uniform(0.4, 1.5))           # pausa antes da próxima ação
+
+clicar(700, 480, 120, 40)
+```
+
+- **`target_width` é o que mais conta:** é ele que faz um botão grande ser alcançado rápido e um ícone pequeno exigir cuidado.
+- **Com `end_spread`, passe sempre o tamanho real.** O padrão é 20 px, e num alvo menor que isso o clique pode cair fora.
+- **Evite aumentar o `speed`:** com `1.2`, o `natural` já passa do ritmo da maioria das pessoas.
+- **Não exagere no tremor e na curva.** Valores altos parecem mais artificiais, não menos.
+
 ### Ajustes mais úteis
 
 | Campo | O que muda | `natural` |
@@ -195,7 +221,7 @@ mouse.set_profile(mousenoise::profiles::lazy());                 // troca a base
 | `click_pause_min` / `click_pause_max` | Espera entre chegar e clicar, em s | `0.04` / `0.14` |
 | `click_hold_min` / `click_hold_max` | Tempo com o botão apertado, em s | `0.06` / `0.13` |
 
-> **De onde vêm os números?** O ritmo foi ajustado para ficar perto do que estudos com mouse medem: em testes no padrão ISO 9241-9, as pessoas [raramente passam de 5 bits/s](https://yorku.ca/mack/hfes2009.html). O `natural` faz cerca de 4,8. Os tempos de clique são uma estimativa: não achamos um estudo com esses valores.
+> **De onde vêm os números?** O ritmo foi ajustado para ficar perto do que estudos com mouse medem: em testes no padrão ISO 9241-9, as pessoas [raramente passam de 5 bits/s](https://yorku.ca/mack/hfes2009.html). O `natural` faz cerca de 4,8. Os tempos de clique são uma estimativa: não achamos um estudo com esses valores. O conjunto ainda não foi comparado com gravações de pessoas reais.
 
 ## Mais exemplos
 

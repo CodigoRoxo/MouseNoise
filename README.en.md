@@ -188,6 +188,32 @@ mouse.set_profile(mousenoise::profiles::lazy());                 // changes the 
 
 ![The five profiles side by side](docs/profiles.svg)
 
+### Recipe: as realistic as possible
+
+`natural` is already calibrated. To go further, pass the real target size, let the landing point vary, and leave some time between actions, like someone reading the screen:
+
+```python
+import random
+import time
+
+from mousenoise import PROFILES, Mouse
+
+PROFILES["realistic"] = PROFILES["natural"].with_(end_spread=0.7)
+mouse = Mouse(profile="realistic")                 # no seed: every run is different
+
+def click_on(x, y, w, h):
+    """x, y, w, h: position and size of the element on the screen."""
+    mouse.click(x + w / 2, y + h / 2, target_width=min(w, h))
+    time.sleep(random.uniform(0.4, 1.5))           # pause before the next action
+
+click_on(700, 480, 120, 40)
+```
+
+- **`target_width` matters most:** it is what makes a large button quick to reach and a small icon take care.
+- **With `end_spread`, always pass the real size.** The default is 20 px, and on a smaller target the click may land outside.
+- **Avoid raising `speed`:** at `1.2`, `natural` is already quicker than most people.
+- **Don't overdo tremor and curve.** High values look more artificial, not less.
+
 ### Most useful settings
 
 | Field | What it changes | `natural` |
@@ -204,7 +230,7 @@ mouse.set_profile(mousenoise::profiles::lazy());                 // changes the 
 
 Every field is listed in [SPEC.md §2](SPEC.md#2-perfil) (in Portuguese; field names are in English).
 
-> **Where do the numbers come from?** The pace was tuned to stay close to what mouse studies measure: in ISO 9241-9 tests, people [rarely exceed 5 bits/s](https://yorku.ca/mack/hfes2009.html). `natural` runs at about 4.8. Click timings are an estimate: we found no study with those values.
+> **Where do the numbers come from?** The pace was tuned to stay close to what mouse studies measure: in ISO 9241-9 tests, people [rarely exceed 5 bits/s](https://yorku.ca/mack/hfes2009.html). `natural` runs at about 4.8. Click timings are an estimate: we found no study with those values. The result has not been compared with recordings of real people yet.
 
 ## Use cases
 
