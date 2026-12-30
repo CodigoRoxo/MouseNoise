@@ -811,13 +811,19 @@ private:
 };
 
 // Espera híbrida de alta precisão (evita o quantum de 15.6 ms do sleep padrão do Windows).
+// No macOS o sleep pode acordar ~10 ms atrasado; por isso a margem maior.
+#ifdef __APPLE__
+inline constexpr std::chrono::milliseconds kSleepMargin{16};
+#else
+inline constexpr std::chrono::milliseconds kSleepMargin{2};
+#endif
 inline void precise_sleep_until(std::chrono::steady_clock::time_point due) {
     using clock = std::chrono::steady_clock;
     auto now = clock::now();
     if (due <= now) return;
     auto rem = due - now;
-    if (rem > std::chrono::milliseconds(2)) {
-        std::this_thread::sleep_for(rem - std::chrono::milliseconds(2));
+    if (rem > kSleepMargin) {
+        std::this_thread::sleep_for(rem - kSleepMargin);
     }
     while (clock::now() < due) {
         std::this_thread::yield();

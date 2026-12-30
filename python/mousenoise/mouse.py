@@ -227,9 +227,10 @@ def default_backend() -> Backend:
                        "ou passe um CallbackBackend.")
 
 
-# Antes do Python 3.11, time.sleep() no Windows só acorda a cada ~15,6 ms: os pontos
-# (8 ms) sairiam em rajadas. Nesse caso, o trecho final da espera é ativo.
-_COARSE_SLEEP = 0.016 if sys.platform == "win32" and sys.version_info < (3, 11) else 0.0
+# time.sleep() pode acordar ~10 ms atrasado no macOS e, antes do Python 3.11, ~15,6 ms no
+# Windows: os pontos (8 ms) sairiam em rajadas. Nesses casos, o trecho final da espera é ativo.
+_COARSE_SLEEP = 0.016 if sys.platform == "darwin" or (
+    sys.platform == "win32" and sys.version_info < (3, 11)) else 0.0
 
 
 def _sleep_until(due: float) -> None:

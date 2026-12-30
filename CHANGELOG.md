@@ -8,6 +8,7 @@
 - **Pré-visualização**: `python -m mousenoise --profile precise --open` desenha o movimento sem mexer no mouse.
 - **`Mouse` em C++ em qualquer sistema**, com um `Backend` seu. No Windows, nada muda para quem já usa, a não ser `press()` e `release()`, que deixaram de ser `static`.
 - Publicação automática no PyPI ao criar uma release (`publish.yml`).
+- **macOS**: os pontos saíam em rajadas, porque a espera do sistema acorda atrasada. Agora o ritmo é regular.
 
 ## [0.5.0] - 2026-12-30
 
