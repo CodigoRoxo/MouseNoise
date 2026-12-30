@@ -48,10 +48,10 @@ Você diz **onde** o mouse tem que chegar e o MouseNoise cuida do **como**: em v
 ### Python (3.8 ou mais novo)
 
 ```bash
-pip install "git+https://github.com/CodigoRoxo/MouseNoise.git#subdirectory=python"
+pip install mousenoise
 ```
 
-Não tem o Git instalado? Use o zip:
+Para pegar a versão em desenvolvimento, direto do GitHub:
 
 ```bash
 pip install "https://github.com/CodigoRoxo/MouseNoise/archive/refs/heads/main.zip#subdirectory=python"

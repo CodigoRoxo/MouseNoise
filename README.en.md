@@ -46,10 +46,10 @@ You say **where** the mouse should end up and MouseNoise takes care of **how**: 
 ### Python (3.8 or newer)
 
 ```bash
-pip install "git+https://github.com/CodigoRoxo/MouseNoise.git#subdirectory=python"
+pip install mousenoise
 ```
 
-No Git installed? Use the zip:
+To get the development version, straight from GitHub:
 
 ```bash
 pip install "https://github.com/CodigoRoxo/MouseNoise/archive/refs/heads/main.zip#subdirectory=python"

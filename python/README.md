@@ -4,6 +4,10 @@ Humanized mouse movement for Python: natural arc, organic noise, tremor, oversho
 
 *Movimento de mouse humanizado para Python: arco natural, ruído orgânico, tremor, overshoot e tempo humano. Zero dependências.*
 
+```bash
+pip install mousenoise
+```
+
 ```python
 from mousenoise import Mouse
 
