@@ -55,6 +55,7 @@ Campos e padrões (perfil `natural`) — idênticos em todas as linguagens:
 | timing_jitter | 0.15 | variação no intervalo entre amostras |
 | speed | 1.0 | multiplicador de velocidade (divide a duração antes do clamp) |
 | speed_straightness | 0.7 | quanto a velocidade endireita o caminho; 0 = `speed` só muda o tempo (§3.0) |
+| duration | 0 | > 0: tempo total fixo (s), no lugar da Lei de Fitts e de `speed` |
 | arc_strength | 0.12 | curvatura (fração da distância) |
 | arc_same_side | 0.8 | prob. dos 2 pontos de controle curvarem pro mesmo lado |
 | wobble / wobble_max_px / wobble_frequency | 0.025 / 18 / 2.5 | ondulação orgânica |
@@ -67,20 +68,26 @@ Campos e padrões (perfil `natural`) — idênticos em todas as linguagens:
 | end_spread | 0 | varia o ponto de chegada dentro do alvo: 0 = exato, 1 = todo o `target_width` |
 | click_pause_min / max | 0.04 / 0.14 | s entre chegar e apertar o botão (só na execução) |
 | click_hold_min / max | 0.06 / 0.13 | s com o botão apertado (só na execução) |
+| click_gap_min / max | 0.05 / 0.12 | s entre os cliques de um clique duplo ou triplo (só na execução) |
+| scroll_step | 120 | tamanho de um toque da rodinha |
+| scroll_tick / scroll_burst / scroll_pause | 0.045 / 5 / 0.22 | s entre toques, toques por sequência, s entre sequências (§3.5) |
+| scroll_jitter | 0.35 | variação dos três de cima |
 
 Presets: `natural`, `precise`, `fast`, `lazy`, `robotic` (ver implementações).
 
 Invariantes obrigatórios em `generate_path`: `speed > 0`, `sample_rate > 0`,
 `target_width > 0`, `min_duration > 0`, `max_duration >= min_duration` e
 `0 <= timing_jitter < 1`, `0 <= undershoot_min <= undershoot_max < 1`,
-`0 <= end_spread <= 1` `speed_straightness >= 0` e tempos de clique `>= 0`. Todos os campos do perfil e as coordenadas de `start` e
-`end` devem ser finitos (sem NaN/infinito). `settle_time` soma ao tempo total,
-além de `max_duration`.
+`0 <= end_spread <= 1`, `speed_straightness >= 0`, `duration >= 0`, tempos de clique e
+de rolagem `>= 0`, `scroll_step >= 1` e `0 <= scroll_jitter < 1`. Todos os campos do
+perfil e as coordenadas devem ser finitos (sem NaN/infinito). `settle_time` soma ao
+tempo total, além de `max_duration` e de `duration`.
 
 ## 3. generate_path(start, end, profile, seed)
+É `generate_path_through([start, end], profile, seed)` (§3.4).
 
 ### 3.0 Velocidade e formato
-Antes de tudo, o perfil é ajustado pela velocidade (não consome RNG). Rápido fica
+Antes de sortear a duração, o perfil é ajustado pela velocidade (não consome RNG). Rápido fica
 mais reto e limpo; devagar, com mais ondulação e tremor:
 ```
 g = min(2, speed^(-speed_straightness))        # speed 1 → 1; speed 2 → 0,62; speed 0.5 → 1,62
@@ -89,6 +96,9 @@ wobble, wobble_max_px                   *= g
 wobble_frequency, tremor_px             *= max(1, g)
 ```
 O `Tracker` (§3.3) não aplica este ajuste.
+
+Com `duration > 0`, a velocidade sai do tempo pedido: `speed = clamp(a + b·log2(D/W + 1),
+min, max) / duration`, antes do ajuste acima.
 
 ### Algoritmo
 ```
@@ -100,6 +110,7 @@ se end_spread > 0:                                  # 6 sorteios: 3 para x, depo
     D = |end - start|;  se D < 0.5: retorna [(end, t=0)]
 u = (end - start)/D
 dur = clamp((a + b·log2(D/W + 1)) · (1 + rng.uniform(-dj, dj)) / speed, min, max)
+se duration > 0: dur = duration                     # o sorteio acima acontece do mesmo jeito
 
 amt = 0
 se D >= overshoot_min_distance:
@@ -112,6 +123,7 @@ se amt ≠ 0:
     aim  = end + u·amt + perp(u)·side              perp(u) = (-u.y, u.x)
     pts  = segment(start, aim, dur·0.85, hook=não, escala=1,   t0=0)
     dc   = min(dur·0.15 + 0.06/speed, max_duration - dur·0.85)          # nunca passa de max_duration
+    # com duration > 0: antes do `segment`, dur -= min(0.06/speed, duration/4); dc = duration - dur·0.85
     lap  = 0.5 · min(dc, dur·0.85)                                # sobreposição dos dois sub-movimentos
     corr = segment(aim,   end, dc + lap, hook=sim, escala=0.3, t0=último t - lap)
     pts  = blend(pts, corr)
@@ -238,6 +250,72 @@ step_by(offset, dt, drift = (0, 0)):
   retorna step_delta((x + offset.x, y + offset.y), dt, drift)
 ```
 
+### 3.4 generate_path_through(points, profile, seed) — vários pontos sem parar
+Como o §3, com `points[0]` = partida e `points[-1]` = chegada. Diferenças:
+
+1. **Limpeza**: tira pontos a menos de 0.5 px do anterior e, enquanto restar mais que a
+   partida, os últimos a menos de 0.5 px do fim (de novo depois do `end_spread`). Se só
+   sobrar a partida, é o §3.
+2. **Tempo**: `D` e `u` (erro e correção no fim) são os do último trecho. A duração usa o
+   comprimento total `L` e cobra por virada: `turnᵢ = (1 - cos θᵢ)/2` (0 = reto, 1 = meia-volta):
+   ```
+   nominal = a + b·(Σ turnᵢ·log2(min(Dᵢ₋₁, Dᵢ)/W + 1) + log2(L/W + 1))
+   max     = max_duration · (1 + Σ turnᵢ)
+   ```
+   Pontos a mais numa reta não mudam o tempo.
+3. **Forma**: `through(knots, dur, hook)` entra no lugar do `segment` principal, com
+   `knots` = pontos + `aim` (ou o fim). A correção continua sendo um `segment`, e `side` é
+   limitado a ±W/4.
+
+Invariante: até o alvo, o cursor se afasta no máximo W/2 da linha entre os pontos, mais o tremor.
+
+```
+through(knots, dur, allow_hook):
+  Dᵢ, uᵢ = tamanho e direção de cada trecho;  at = distância acumulada;  L = at[último]
+  v₀ = u₀;  vₙ = uₙ₋₁;  vᵢ = (1 + uᵢ₋₁·uᵢ)/2 · (uᵢ₋₁·Dᵢ + uᵢ·Dᵢ₋₁)/(Dᵢ₋₁ + Dᵢ)
+  para cada trecho i:                                       # nesta ordem
+      s = rng.sign(); r = rng.uniform(0.3, 1)
+      arcᵢ = s · r · min(arc_strength·Dᵢ/2, W/6);  wobᵢ = min(wobble·Dᵢ, wobble_max_px, W/12)
+  n_wob = Noise1D(rng); n_tx = Noise1D(rng); n_ty = Noise1D(rng)
+  hook: como em §3.1, com D = tamanho do último trecho, limitado a ±W/4
+  ts: como em §3.1
+
+  # a amostra mais próxima de cada ponto de passagem cai exatamente nele
+  para cada ponto interno j: acha hi com minjerk(hi)·L = at[j] (60 bisseções em [0, 1]; hi = limite superior)
+      t = dur · hi^(1/expo);  k = índice em 1..n-1 mais próximo de t (antes de qualquer ajuste)
+      se k ainda não foi usado: ts[k] = t
+
+  para cada t de 1 a n-1:
+      s = minjerk((t/dur)^expo);  i = trecho que contém s·L;  q = (s·L - at[i])/Dᵢ
+      go  = Dᵢ·(q²(3 - 2q) + q(1-q)²·(vᵢ·uᵢ) - q²(1-q)·(vᵢ₊₁·uᵢ))      # avanço ao longo do trecho
+      off = 16·q²(1-q)² · (arcᵢ + wobᵢ·n_wob((i + q)·wobble_frequency))
+            + bump(q·Dᵢ, vᵢ·perp(uᵢ)) - bump((1-q)·Dᵢ, vᵢ₊₁·perp(uᵢ))
+      no último trecho, off += hook como em §3.1, com q no lugar de s
+      ponto (pontoᵢ + uᵢ·go + perp(uᵢ)·off + tremor_px·(1 - s⁸)·(n_tx(12t), n_ty(12t)), t)
+
+bump(x, m):  R = min(Dᵢ, (27/4)·(W/8)/|m|);  x >= R ? 0 : m·x·(1 - x/R)²       # máximo: W/8
+```
+
+### 3.5 generate_scroll(amount, profile, seed) — rolagem
+```
+rng = Rng(seed);  left = |round(amount)|;  t = 0;  pos = size = 0
+enquanto left > 0:
+    se pos == size:                                          # nova sequência
+        se já houve toque: t += scroll_pause · (1 + rng.uniform(-j, j)) / speed
+        size = max(1, round(scroll_burst · (1 + rng.uniform(-j, j))));  pos = 0
+    senão:
+        z = 2·pos/size - 1
+        t += scroll_tick · (1 + 0.6·z²) · (1 + rng.uniform(-j, j)) / speed
+    emite (sinal · min(scroll_step, left), t);  left -= scroll_step;  pos += 1
+se duration > 0: todos os tempos *= duration / último t
+```
+
+### 3.6 point_in_box(left, top, width, height, seed)
+```
+ox = soma de 3 rng.uniform(-1, 1);  oy = idem                # ox inteiro antes de oy
+x = max(ceil(left), floor(left + width·(0.5 + 0.15·ox)));  y idem com top, height e oy
+```
+
 ## 4. Por que cada etapa existe
 - **Lei de Fitts** — movimentos longos/alvos pequenos demoram mais, como em humanos.
 - **Minimum-jerk + time-warp** — perfil de velocidade em sino, assimétrico: acelera rápido, freia devagar.
@@ -246,4 +324,6 @@ step_by(offset, dt, drift = (0, 0)):
 - **Tremor** — micro-oscilações de alta frequência, somem ao parar.
 - **Overshoot, undershoot e correção** — o primeiro movimento erra um pouco e um segundo, curto, corrige. Parar antes é o mais comum quando se busca precisão; passar do alvo, quando se tem pressa.
 - **Hook** — a curvinha pra cima/baixo no final do arraste.
+- **Reduzir nas viradas** — ninguém faz uma curva fechada na mesma velocidade de uma reta.
+- **Rolagem em sequências** — o dedo empurra a rodinha algumas vezes e precisa voltar.
 - **Timing jitter** — eventos de mouse reais não chegam em intervalos perfeitos.

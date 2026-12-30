@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.5.0] - 2026-12-30
+
+Tudo em Python e C++. As trajetórias de `move_to` com a mesma seed não mudaram.
+
+- **Rolagem**: `mouse.scroll(-600)`, em toques irregulares com pausa entre as sequências, vertical ou horizontal. Novos campos `scroll_step`, `scroll_tick`, `scroll_burst`, `scroll_pause` e `scroll_jitter`. Só os pontos: `generate_scroll`.
+- **Vários pontos sem parar**: `mouse.move_through([...])` passa em cima de cada ponto e só reduz nas viradas (SPEC §3.4). Só os pontos: `generate_path_through`.
+- **Tempo exato**: `duration=0.4` na linha, no bloco ou na base. O caminho se ajusta ao tempo pedido.
+- **Clique duplo e triplo**: `mouse.double_click(x, y)` e `clicks=3`. Novos campos `click_gap_min` e `click_gap_max`.
+- **Clicar numa caixa**: `mouse.click_box(left, top, width, height)` varia o ponto, sempre dentro dela, e ajusta o cuidado ao tamanho. Só o ponto: `point_in_box`.
+- **Botão segurado**: `with mouse.hold():` (em C++, `auto botao = mouse.hold();`), além de `press()` e `release()`.
+- **Parar no meio**: `mouse.stop()` interrompe a ação em andamento com `MovementStopped`, sem clicar e sem deixar botão preso.
+- **`CallbackBackend`** aceita `scroll=`; `mouse.click_count` informa o número do clique para APIs que pedem isso, como o Playwright.
+- Backend próprio só precisa do novo método `scroll(dx, dy)` se for usar a rolagem.
+
 ## [0.4.0] - 2026-12-22
 
 - **A velocidade muda o caminho**: com `speed` alto, a trajetória fica mais reta e limpa; com `speed` baixo, mais ondulada e trêmula. Antes o `speed` só mudava o tempo. O novo campo `speed_straightness` controla a intensidade (`0` volta ao comportamento antigo).

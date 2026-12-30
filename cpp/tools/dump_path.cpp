@@ -1,6 +1,9 @@
 // Imprime uma trajetória como CSV. Usado pelo teste de paridade.
 // uso: dump_path <perfil> <seed> <sx> <sy> <ex> <ey> [target_width speed [d]]
 //   saída: "x,y,t" por linha, ou "dx,dy,t" se o último argumento for "d".
+//      dump_path through <perfil> <seed> <target_width> <speed> <duration> x y x y [x y ...]
+//      dump_path scroll <perfil> <seed> <amount> <speed> <duration>          saída: "amount,t"
+//      dump_path box <seed> <left> <top> <width> <height>                    saída: "x,y"
 #define MOUSENOISE_NO_WIN32
 #include "mousenoise/mousenoise.hpp"
 
@@ -8,19 +11,46 @@
 #include <cstdlib>
 #include <string>
 
-int main(int argc, char** argv) {
-    if (argc != 7 && argc != 9 && argc != 10) {
-        std::fprintf(stderr, "uso: dump_path perfil seed sx sy ex ey [target_width speed [d]]\n");
-        return 2;
-    }
-    std::string name = argv[1];
-    using namespace mousenoise;
+using namespace mousenoise;
+
+static Profile named(const std::string& name) {
     Profile p = name == "precise" ? profiles::precise()
               : name == "fast"    ? profiles::fast()
               : name == "lazy"    ? profiles::lazy()
               : name == "robotic" ? profiles::robotic()
                                   : profiles::natural();
     if (name == "spread") p.end_spread = 1.0;  // natural + chegada espalhada
+    return p;
+}
+
+int main(int argc, char** argv) {
+    const std::string first = argc > 1 ? argv[1] : "";
+    auto num = [&](int i) { return std::atof(argv[i]); };
+    auto big = [&](int i) { return static_cast<uint64_t>(std::strtoull(argv[i], nullptr, 10)); };
+    if (first == "through" && argc >= 11 && argc % 2 == 1) {
+        Profile p = named(argv[2]);
+        p.target_width = num(4); p.speed = num(5); p.duration = num(6);
+        std::vector<Vec2> points;
+        for (int i = 7; i < argc; i += 2) points.push_back({num(i), num(i + 1)});
+        for (auto& q : generate_path_through(points, p, big(3))) std::printf("%.17g,%.17g,%.17g\n", q.x, q.y, q.t);
+        return 0;
+    }
+    if (first == "scroll" && argc == 7) {
+        Profile p = named(argv[2]);
+        p.speed = num(5); p.duration = num(6);
+        for (auto& s : generate_scroll(std::atoi(argv[4]), p, big(3))) std::printf("%d,%.17g\n", s.amount, s.t);
+        return 0;
+    }
+    if (first == "box" && argc == 7) {
+        Vec2 q = point_in_box(num(3), num(4), num(5), num(6), big(2));
+        std::printf("%.17g,%.17g\n", q.x, q.y);
+        return 0;
+    }
+    if (argc != 7 && argc != 9 && argc != 10) {
+        std::fprintf(stderr, "uso: dump_path perfil seed sx sy ex ey [target_width speed [d]]\n");
+        return 2;
+    }
+    Profile p = named(first);
     if (argc >= 9) {
         double w = std::atof(argv[7]);
         if (w > 0) p.target_width = (std::max)(1.0, w);

@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import os
 from dataclasses import fields
-from typing import NamedTuple, Optional, Sequence
+from typing import Iterable, NamedTuple, Optional, Sequence
 
 from .noise import Noise1D, Rng
 from .profile import Profile, get_profile
@@ -17,8 +17,30 @@ class Point(NamedTuple):
     t: float  # segundos desde o início do movimento
 
 
+class ScrollStep(NamedTuple):
+    amount: int  # 120 = um "clique" da rodinha; > 0 sobe (ou vai para a direita)
+    t: float     # segundos desde o início da rolagem
+
+
 def _min_jerk(w: float) -> float:
     return w * w * w * (10.0 + w * (-15.0 + 6.0 * w))
+
+
+def _sample_times(dur: float, rng: Rng, p: Profile) -> list:
+    n = max(2, math.ceil(dur * p.sample_rate))
+    dt = 1.0 / p.sample_rate
+    ts = [0.0]
+    acc = 0.0
+    for _ in range(n):
+        acc += dt * (1.0 + rng.uniform(-p.timing_jitter, p.timing_jitter))
+        ts.append(acc)
+    k = dur / acc
+    return [t * k for t in ts]
+
+
+def _warp(p: Profile) -> float:
+    """Expoente que leva o pico de velocidade para ``peak_velocity_at``."""
+    return math.log(0.5) / math.log(min(0.95, max(0.05, p.peak_velocity_at)))
 
 
 def _segment(a, b, dur, rng: Rng, p: Profile, allow_hook: bool, scale: float, t0: float):
@@ -54,18 +76,9 @@ def _segment(a, b, dur, rng: Rng, p: Profile, allow_hook: bool, scale: float, t0
         hook = rng.sign() * rng.uniform(p.hook_min_px, p.hook_max_px) * min(1.0, dist / 150.0)
 
     # 3.4 Instantes de amostragem com jitter
-    n = max(2, math.ceil(dur * p.sample_rate))
-    dt = 1.0 / p.sample_rate
-    ts = [0.0]
-    acc = 0.0
-    for _ in range(n):
-        acc += dt * (1.0 + rng.uniform(-p.timing_jitter, p.timing_jitter))
-        ts.append(acc)
-    k = dur / acc
-    ts = [t * k for t in ts]
-
-    peak = min(0.95, max(0.05, p.peak_velocity_at))
-    expo = math.log(0.5) / math.log(peak)
+    ts = _sample_times(dur, rng, p)
+    n = len(ts) - 1
+    expo = _warp(p)
     hf = p.hook_fraction
 
     out = []
@@ -89,6 +102,100 @@ def _segment(a, b, dur, rng: Rng, p: Profile, allow_hook: bool, scale: float, t0
         x = bez_x + px * off + tf * n_tx(t * 12.0)
         y = bez_y + py * off + tf * n_ty(t * 12.0)
         out.append(Point(x, y, t0 + t))
+    return out
+
+
+def _bump(x: float, slope: float, limit: float, d: float) -> float:
+    """Sai de 0 com inclinação ``slope``, chega no máximo a ``limit`` e volta a 0 em até ``d``."""
+    reach = d
+    if abs(slope) * d * 4.0 > limit * 27.0:
+        reach = limit * 27.0 / (4.0 * abs(slope))
+    if x >= reach:
+        return 0.0
+    k = 1.0 - x / reach
+    return slope * x * k * k
+
+
+def _through(knots, dur: float, rng: Rng, p: Profile, allow_hook: bool):
+    """Curva única que passa por todos os ``knots``: acelera uma vez, freia uma vez e só
+    reduz nas viradas (SPEC §3.4). Fica dentro de uma faixa de largura ``target_width``."""
+    legs = []  # (tamanho, direção x, direção y)
+    for (ax, ay), (bx, by) in zip(knots, knots[1:]):
+        d = math.hypot(bx - ax, by - ay)
+        legs.append((d, (bx - ax) / d, (by - ay) / d))
+    last = len(legs) - 1
+    at = [0.0]  # distância percorrida até cada ponto
+    for d, _, _ in legs:
+        at.append(at[-1] + d)
+    total = at[-1]
+
+    # Velocidade em cada ponto: 1 = segue reto sem frear; 0 = volta por onde veio.
+    vel = [legs[0][1:]]
+    for (d0, x0, y0), (d1, x1, y1) in zip(legs, legs[1:]):
+        g = 0.5 * (1.0 + x0 * x1 + y0 * y1) / (d0 + d1)
+        vel.append((g * (x0 * d1 + x1 * d0), g * (y0 * d1 + y1 * d0)))
+    vel.append(legs[last][1:])
+
+    # Desvio lateral de cada trecho, limitado pelo alvo: some nos pontos de passagem.
+    arc, wob = [], []
+    for d, _, _ in legs:
+        side = rng.sign()
+        size = rng.uniform(0.3, 1.0)
+        arc.append(side * size * min(0.5 * p.arc_strength * d, p.target_width / 6.0))
+        wob.append(min(p.wobble * d, p.wobble_max_px, p.target_width / 12.0))
+    n_wob = Noise1D(rng)
+    n_tx = Noise1D(rng)
+    n_ty = Noise1D(rng)
+    hook = 0.0
+    if allow_hook and rng.chance(p.hook_chance):
+        hook = rng.sign() * rng.uniform(p.hook_min_px, p.hook_max_px) * min(1.0, legs[last][0] / 150.0)
+        hook = min(0.25 * p.target_width, max(-0.25 * p.target_width, hook))
+
+    ts = _sample_times(dur, rng, p)
+    n = len(ts) - 1
+    expo = _warp(p)
+    hf = p.hook_fraction
+
+    # A amostra mais próxima de cada ponto de passagem cai exatamente nele.
+    raw = list(ts)
+    k = 1
+    used = 0
+    for a in at[1:-1]:
+        lo, hi = 0.0, 1.0
+        for _ in range(60):
+            mid = 0.5 * (lo + hi)
+            if _min_jerk(mid) * total < a:
+                lo = mid
+            else:
+                hi = mid
+        t = dur * hi ** (1.0 / expo)
+        while k < n - 1 and abs(raw[k + 1] - t) < abs(raw[k] - t):
+            k += 1
+        if k > used:
+            ts[k] = t
+            used = k
+
+    out = [Point(knots[0][0], knots[0][1], 0.0)]
+    i = 0
+    for t in ts[1:n]:
+        s = _min_jerk((t / dur) ** expo)
+        while i < last and s * total > at[i + 1]:
+            i += 1
+        d, ux, uy = legs[i]
+        q = (s * total - at[i]) / d
+        r = 1.0 - q
+        (vx0, vy0), (vx1, vy1) = vel[i], vel[i + 1]
+        go = d * (q * q * (3.0 - 2.0 * q) + q * r * r * (vx0 * ux + vy0 * uy) - q * q * r * (vx1 * ux + vy1 * uy))
+        off = 16.0 * q * q * r * r * (arc[i] + wob[i] * n_wob((i + q) * p.wobble_frequency))
+        off += _bump(q * d, vy0 * ux - vx0 * uy, p.target_width / 8.0, d)  # abertura das viradas
+        off -= _bump(r * d, vy1 * ux - vx1 * uy, p.target_width / 8.0, d)
+        if hook != 0.0 and i == last and q > 1.0 - hf:
+            z = (q - (1.0 - hf)) / hf
+            off += hook * 4.0 * z * (1.0 - z)
+        tf = p.tremor_px * (1.0 - s ** 8)
+        out.append(Point(knots[i][0] + ux * go - uy * off + tf * n_tx(t * 12.0),
+                         knots[i][1] + uy * go + ux * off + tf * n_ty(t * 12.0), t))
+    out.append(Point(knots[-1][0], knots[-1][1], dur))
     return out
 
 
@@ -131,8 +238,17 @@ def _validate_profile(p: Profile) -> None:
         raise ValueError(f"speed_straightness não pode ser negativo, recebido {p.speed_straightness}")
     if not (0.0 <= p.end_spread <= 1.0):
         raise ValueError(f"end_spread deve estar em [0, 1], recebido {p.end_spread}")
-    if min(p.click_pause_min, p.click_pause_max, p.click_hold_min, p.click_hold_max) < 0.0:
+    if min(p.click_pause_min, p.click_pause_max, p.click_hold_min, p.click_hold_max,
+           p.click_gap_min, p.click_gap_max) < 0.0:
         raise ValueError("os tempos de clique não podem ser negativos")
+    if p.duration < 0.0:
+        raise ValueError(f"duration não pode ser negativo, recebido {p.duration} (0 = calcula sozinho)")
+    if p.scroll_step < 1.0:
+        raise ValueError(f"scroll_step deve ser >= 1, recebido {p.scroll_step}")
+    if min(p.scroll_tick, p.scroll_burst, p.scroll_pause) < 0.0:
+        raise ValueError("scroll_tick, scroll_burst e scroll_pause não podem ser negativos")
+    if not (0.0 <= p.scroll_jitter < 1.0):
+        raise ValueError(f"scroll_jitter deve estar em [0, 1), recebido {p.scroll_jitter}")
 
 
 def _shape_for_speed(p: Profile) -> Profile:
@@ -148,6 +264,18 @@ def _shape_for_speed(p: Profile) -> Profile:
     )
 
 
+def _dist(a, b) -> float:
+    return math.hypot(b[0] - a[0], b[1] - a[1])
+
+
+def _near_end_trimmed(way, end):
+    """Tira os pontos de passagem colados no fim: quem vale é o ponto final."""
+    way = list(way)
+    while len(way) > 1 and _dist(way[-1], end) < 0.5:
+        way.pop()
+    return way
+
+
 def generate_path(
     start: Sequence[float],
     end: Sequence[float],
@@ -156,7 +284,8 @@ def generate_path(
     *,
     target_width: Optional[float] = None,
     speed: Optional[float] = None,
-) -> list[Point]:
+    duration: Optional[float] = None,
+) -> "list[Point]":
     """Gera uma trajetória humanizada de ``start`` até ``end``.
 
     Retorna uma lista de :class:`Point` ``(x, y, t)`` em coordenadas float. O
@@ -166,43 +295,99 @@ def generate_path(
 
     ``target_width``: tamanho do elemento-alvo em px (alvos menores => movimento
     mais lento e cuidadoso, pela Lei de Fitts). ``speed``: multiplicador de
-    velocidade (2.0 = metade do tempo). Ambos sobrescrevem o perfil.
+    velocidade (2.0 = metade do tempo). ``duration``: tempo total em segundos, no
+    lugar da Lei de Fitts. Todos sobrescrevem o perfil.
     """
+    return generate_path_through((start, end), profile, seed,
+                                 target_width=target_width, speed=speed, duration=duration)
+
+
+def generate_path_through(
+    points: Iterable[Sequence[float]],
+    profile: "Profile | str | None" = None,
+    seed: Optional[int] = None,
+    *,
+    target_width: Optional[float] = None,
+    speed: Optional[float] = None,
+    duration: Optional[float] = None,
+) -> "list[Point]":
+    """Como :func:`generate_path`, mas passando por vários pontos sem parar em nenhum.
+
+    ``points[0]`` é a partida e ``points[-1]``, a chegada. O cursor passa em cima de
+    cada ponto e só reduz nas viradas: quanto mais fechada, mais devagar. No caminho, fica
+    dentro de uma faixa de largura ``target_width``; um valor maior deixa as viradas mais abertas.
+    """
+    if speed is not None and duration is not None:
+        raise ValueError("passe speed ou duration, não os dois")
     p = get_profile(profile)
     if target_width is not None:
         p = p.with_(target_width=max(1.0, float(target_width)))
     if speed is not None:
         p = p.with_(speed=float(speed))
+    if duration is not None:
+        p = p.with_(duration=float(duration))
     _validate_profile(p)
-    p = _shape_for_speed(p)
     if seed is None:
         seed = int.from_bytes(os.urandom(8), "little")
-    sx, sy = float(start[0]), float(start[1])
-    ex, ey = float(end[0]), float(end[1])
-    if not all(map(math.isfinite, (sx, sy, ex, ey))):
-        raise ValueError(f"start e end devem ser finitos, recebido {(sx, sy)} -> {(ex, ey)}")
-    dx, dy = ex - sx, ey - sy
-    dist = math.hypot(dx, dy)
-    if dist < 0.5:
-        return [Point(ex, ey, 0.0)]
+    pts = [(float(q[0]), float(q[1])) for q in points]
+    if len(pts) < 2:
+        raise ValueError("são precisos pelo menos dois pontos: partida e chegada")
+    if not all(math.isfinite(v) for q in pts for v in q):
+        raise ValueError(f"todos os pontos devem ser finitos, recebido {pts}")
+
+    end = pts[-1]
+    way = [pts[0]]  # partida + pontos de passagem, sem repetidos
+    for q in pts[1:-1]:
+        if _dist(way[-1], q) >= 0.5:
+            way.append(q)
+    way = _near_end_trimmed(way, end)
+    if _dist(way[-1], end) < 0.5:
+        return [Point(end[0], end[1], 0.0)]
     rng = Rng(seed)
 
     if p.end_spread > 0.0:
         r = p.end_spread * p.target_width * 0.5
         ox = rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0)
         oy = rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0)
-        ex += r * ox / 3.0
-        ey += r * oy / 3.0
-        dx, dy = ex - sx, ey - sy
-        dist = math.hypot(dx, dy)
-        if dist < 0.5:
-            return [Point(ex, ey, 0.0)]
-    ux, uy = dx / dist, dy / dist
+        end = (end[0] + r * ox / 3.0, end[1] + r * oy / 3.0)
+        way = _near_end_trimmed(way, end)
+        if _dist(way[-1], end) < 0.5:
+            return [Point(end[0], end[1], 0.0)]
+    ex, ey = end
+    sx, sy = way[-1]
+    dist = _dist(way[-1], end)  # último trecho: é dele que saem o erro e a correção
+    ux, uy = (ex - sx) / dist, (ey - sy) / dist
 
-    duration = p.fitts_a + p.fitts_b * math.log2(dist / p.target_width + 1.0)
-    duration *= 1.0 + rng.uniform(-p.duration_jitter, p.duration_jitter)
-    duration /= p.speed
-    duration = min(p.max_duration, max(p.min_duration, duration))
+    # Lei de Fitts no comprimento todo, mais um custo por virada (0 = reto, 1 = meia-volta).
+    knots = way + [end]
+    length = 0.0
+    turns = 0.0
+    bits = 0.0
+    for i in range(1, len(knots)):
+        d1 = _dist(knots[i - 1], knots[i])
+        length += d1
+        if i > 1:
+            (x0, y0), (x1, y1), (x2, y2) = knots[i - 2], knots[i - 1], knots[i]
+            d0 = _dist(knots[i - 2], knots[i - 1])
+            turn = 0.5 * (1.0 - ((x1 - x0) * (x2 - x1) + (y1 - y0) * (y2 - y1)) / (d0 * d1))
+            turns += turn
+            bits += turn * math.log2(min(d0, d1) / p.target_width + 1.0)
+    bits += math.log2(length / p.target_width + 1.0)
+    longest = p.max_duration * (1.0 + turns)
+    nominal = p.fitts_a + p.fitts_b * bits
+    if p.duration > 0.0:  # o tempo pedido diz a velocidade, e ela dá o formato
+        p = p.with_(speed=min(longest, max(p.min_duration, nominal)) / p.duration)
+    p = _shape_for_speed(p)
+
+    total = nominal * (1.0 + rng.uniform(-p.duration_jitter, p.duration_jitter)) / p.speed
+    total = min(longest, max(p.min_duration, total))
+    if p.duration > 0.0:
+        total = p.duration
+
+    def travel(aim, dur, allow_hook):
+        if len(way) == 1:
+            return _segment(way[0], aim, dur, rng, p, allow_hook, 1.0, 0.0)
+        return _through(way + [aim], dur, rng, p, allow_hook)
 
     # Sub-movimento principal erra um pouco (passa ou para antes) e um curto corrige.
     amt = 0.0
@@ -214,25 +399,88 @@ def generate_path(
     if amt != 0.0:
         w = 0.5 if amt > 0.0 else 0.25  # quem para antes erra mais na distância que na direção
         side = rng.uniform(-w, w) * amt
+        if len(way) > 1:  # com pontos de passagem, não sai da faixa do alvo
+            side = min(0.25 * p.target_width, max(-0.25 * p.target_width, side))
         aim = (ex + ux * amt - uy * side, ey + uy * amt + ux * side)
-        pts = _segment((sx, sy), aim, duration * 0.85, rng, p, False, 1.0, 0.0)
-        corr_dur = min(duration * 0.15 + 0.06 / p.speed, p.max_duration - duration * 0.85)
-        lap = min(corr_dur, duration * 0.85) * 0.5  # a correção começa antes de o 1º terminar
-        corr = _segment(aim, (ex, ey), corr_dur + lap, rng, p, True, 0.3, pts[-1].t - lap)
-        pts = _blend(pts, corr, 0.5 / p.sample_rate)
+        extra = 0.06 / p.speed
+        if p.duration > 0.0:  # a correção sai de dentro do tempo pedido
+            total -= min(extra, 0.25 * p.duration)
+            longest = p.duration
+            extra = p.duration
+        main = total * 0.85
+        corr_dur = min(total * 0.15 + extra, longest - main)
+        out = travel(aim, main, False)
+        lap = min(corr_dur, main) * 0.5  # a correção começa antes de o 1º terminar
+        corr = _segment(aim, (ex, ey), corr_dur + lap, rng, p, True, 0.3, out[-1].t - lap)
+        out = _blend(out, corr, 0.5 / p.sample_rate)
     else:
-        pts = _segment((sx, sy), (ex, ey), duration, rng, p, True, 1.0, 0.0)
+        out = travel((ex, ey), total, True)
 
     if p.settle_time > 0.0:
         n_x = Noise1D(rng)
         n_y = Noise1D(rng)
         steps = math.ceil(p.settle_time * p.sample_rate)
-        t_end = pts[-1].t
+        t_end = out[-1].t
         for i in range(1, steps + 1):
             t = t_end + i / p.sample_rate
-            pts.append(Point(ex + p.tremor_px * n_x(t * 12.0), ey + p.tremor_px * n_y(t * 12.0), t))
-        pts.append(Point(ex, ey, t_end + (steps + 1) / p.sample_rate))
-    return pts
+            out.append(Point(ex + p.tremor_px * n_x(t * 12.0), ey + p.tremor_px * n_y(t * 12.0), t))
+        out.append(Point(ex, ey, t_end + (steps + 1) / p.sample_rate))
+    return out
+
+
+def generate_scroll(
+    amount: float,
+    profile: "Profile | str | None" = None,
+    seed: Optional[int] = None,
+) -> "list[ScrollStep]":
+    """Divide uma rolagem em toques da rodinha, como um dedo faz.
+
+    ``amount``: 120 = um "clique" da rodinha; positivo sobe, negativo desce. Os toques
+    vêm em sequências curtas, com uma pausa para o dedo voltar. A soma é exata.
+    """
+    p = get_profile(profile)
+    _validate_profile(p)
+    if not math.isfinite(amount):
+        raise ValueError(f"amount deve ser finito, recebido {amount}")
+    if seed is None:
+        seed = int.from_bytes(os.urandom(8), "little")
+    rng = Rng(seed)
+    left = lround(amount)
+    sign = 1 if left > 0 else -1
+    left = abs(left)
+    step = lround(p.scroll_step)
+    jit = p.scroll_jitter
+
+    out = []
+    t = 0.0
+    pos = size = 0  # posição dentro da sequência atual e tamanho dela
+    while left > 0:
+        if pos == size:
+            if out:
+                t += p.scroll_pause * (1.0 + rng.uniform(-jit, jit)) / p.speed
+            size = max(1, lround(p.scroll_burst * (1.0 + rng.uniform(-jit, jit))))
+            pos = 0
+        else:  # o dedo é mais rápido no meio da sequência que nas pontas
+            z = 2.0 * pos / size - 1.0
+            t += p.scroll_tick * (1.0 + 0.6 * z * z) * (1.0 + rng.uniform(-jit, jit)) / p.speed
+        out.append(ScrollStep(sign * min(step, left), t))
+        left -= step
+        pos += 1
+    if p.duration > 0.0 and t > 0.0:
+        out = [ScrollStep(a, u * p.duration / t) for a, u in out]
+    return out
+
+
+def point_in_box(left: float, top: float, width: float, height: float,
+                 seed: Optional[int] = None) -> "tuple[int, int]":
+    """Sorteia um pixel dentro da caixa, mais perto do meio que das bordas."""
+    if not all(map(math.isfinite, (left, top, width, height))) or width <= 0.0 or height <= 0.0:
+        raise ValueError(f"caixa inválida: left={left}, top={top}, width={width}, height={height}")
+    rng = Rng(int.from_bytes(os.urandom(8), "little") if seed is None else seed)
+    ox = rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0)
+    oy = rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0) + rng.uniform(-1.0, 1.0)
+    return (max(math.ceil(left), math.floor(left + width * (0.5 + 0.15 * ox))),
+            max(math.ceil(top), math.floor(top + height * (0.5 + 0.15 * oy))))
 
 
 def lround(v: float) -> int:

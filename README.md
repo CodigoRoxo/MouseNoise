@@ -19,6 +19,7 @@ Você diz **onde** o mouse tem que chegar e o MouseNoise cuida do **como**: em v
 - **Erra como gente**: às vezes para um pouco antes ou passa do alvo, e corrige
 - **Clique natural**: a espera antes de clicar e o tempo com o botão apertado variam
 - **A curvinha no final**: a virada leve pra cima ou pra baixo ao chegar
+- **Mouse completo**: clique duplo, arraste, rolagem, caminho por vários pontos e parada no meio
 - **Modo absoluto ou relativo**: `SetCursorPos` ou deltas (raw input, RDP, VMs)
 - **Determinístico por seed**: mesma seed ⇒ mesma trajetória, **em qualquer linguagem**
 - **Zero dependências**
@@ -40,7 +41,7 @@ Você diz **onde** o mouse tem que chegar e o MouseNoise cuida do **como**: em v
 
 </details>
 
-**Ir direto para:** [Instalação](#instalação) · [Uso rápido](#uso-rápido) · [Quero… uso…](#quero-uso) · [Estilos](#escolhendo-o-estilo-do-movimento) · [Velocidade](#rápido-sem-parecer-robô) · [Máximo realismo](#receita-o-mais-realista-possível) · [Ajustes](#ajustes-mais-úteis) · [Navegador](#navegador-playwright) · [Limitações](#limitações-conhecidas)
+**Ir direto para:** [Instalação](#instalação) · [Uso rápido](#uso-rápido) · [Quero… uso…](#quero-uso) · [Estilos](#escolhendo-o-estilo-do-movimento) · [Velocidade](#rápido-sem-parecer-robô) · [Vários pontos](#passar-por-vários-pontos-e-desenhar) · [Rolagem](#rolar-a-página) · [Parar](#parar-no-meio) · [Máximo realismo](#receita-o-mais-realista-possível) · [Ajustes](#ajustes-mais-úteis) · [Navegador](#navegador-playwright) · [Limitações](#limitações-conhecidas)
 
 ## Instalação
 
@@ -82,6 +83,7 @@ mouse.move_to(800, 400)
 mouse.click(300, 300)
 mouse.click(300, 300, button="right")
 mouse.drag_to(1200, 420)          # arrasta da posição atual até o ponto
+mouse.scroll(-600)                # rola para baixo
 ```
 ```cpp
 #include "mousenoise.hpp"
@@ -91,6 +93,7 @@ int main() {
     mouse.move_to(800, 400);
     mouse.click(300, 300);
     mouse.drag_to(1200, 420);
+    mouse.scroll(-600);
 }
 ```
 
@@ -109,11 +112,17 @@ for p in generate_path((100, 300), (900, 250), seed=42):
 |---|---|
 | `move_to(x, y)` | Move até o ponto da tela. |
 | `move_by(dx, dy)` | Move a partir de onde o cursor está. |
-| `click(x, y, button="left")` | Move e clica. Sem `x` e `y`, clica no lugar. |
+| `move_through([(x1, y1), (x2, y2)])` | [Passa por vários pontos](#passar-por-vários-pontos-e-desenhar) sem parar. |
+| `click(x, y, button="left", clicks=1)` | Move e clica. Sem `x` e `y`, clica no lugar. |
+| `double_click(x, y)` | Clique duplo. Para triplo, `click(x, y, clicks=3)`. |
+| `click_box(left, top, width, height)` | Clica dentro de um elemento, num ponto que varia a cada vez. |
 | `drag_to(x, y, button="left")` | Aperta, move e solta. O botão é solto mesmo se der erro ou Ctrl+C. |
+| `scroll(amount)` | [Rola a página](#rolar-a-página): positivo sobe, negativo desce. |
+| `hold(button="left")` | Botão apertado só dentro do `with`. Há também `press()` e `release()`. |
+| `stop()` | [Interrompe](#parar-no-meio) a ação em andamento. |
 | `path_to(x, y)` | Só devolve os pontos, sem mover. |
 
-Todos aceitam `target_width` e `speed` ([o que fazem](#mover-até-um-elemento-encontrado-na-tela)), além de `profile` e dos campos soltos ([estilos](#escolhendo-o-estilo-do-movimento)). No construtor, `seed=42` repete sempre os mesmos movimentos, o que ajuda em testes.
+Os que movem aceitam `target_width` e `speed` ([o que fazem](#mover-até-um-elemento-encontrado-na-tela)), além de `profile` e dos campos soltos ([estilos](#escolhendo-o-estilo-do-movimento)); `scroll` também aceita `speed`, `profile` e campos soltos. A classe `Mouse` do C++ tem os mesmos métodos, menos o `path_to`. No construtor, `seed=42` repete sempre os mesmos movimentos, o que ajuda em testes.
 
 ## Quero… uso…
 
@@ -123,6 +132,13 @@ Todos aceitam `target_width` e `speed` ([o que fazem](#mover-até-um-elemento-en
 | Mover rápido, quase reto | `mouse.move_to(x, y, speed=2)` |
 | O mais rápido, ainda natural | `mouse.move_to(x, y, profile="fast", speed=2.5)` |
 | Devagar, com mais ruído | `mouse.move_to(x, y, speed=0.5)` |
+| Chegar num tempo exato | `mouse.move_to(x, y, duration=0.4)` |
+| Clicar num elemento, sabendo a caixa dele | `mouse.click_box(left, top, width, height)` |
+| Clique duplo | `mouse.double_click(x, y)` |
+| Rolar a página para baixo | `mouse.scroll(-600)` |
+| Abrir um menu dentro de outro | `mouse.move_through([(x1, y1), (x2, y2)])` |
+| Desenhar com o botão apertado | `with mouse.hold():` |
+| Cancelar um movimento no meio | `mouse.stop()` |
 | Acertar um alvo pequeno com cuidado | `mouse.click(x, y, profile="precise", target_width=12)` |
 | Não clicar sempre no mesmo pixel | `mouse.click(x, y, target_width=40, end_spread=0.7)` |
 | Um estilo só para um trecho do código | `with mouse.using("precise"):` |
@@ -225,6 +241,82 @@ mouse.move_to(800, 400, /*target_width=*/0, /*speed=*/2.0);   // 0 = usa o targe
 
 Estudos mostram que [movimentos mais rápidos são mais suaves](https://www.frontiersin.org/journals/human-neuroscience/articles/10.3389/fnhum.2016.00609/full); o quanto o caminho endireita é uma escolha nossa. Para controlar, use `speed_straightness`: `0` faz o `speed` mudar só o tempo, `0.7` é o padrão e `1.5` deixa quase reto já em `speed=2`.
 
+**Precisa de um tempo exato?** Use `duration`, em segundos. O caminho se ajusta: pouco tempo sai mais reto, muito tempo sai mais ondulado.
+
+```python
+mouse.move_to(800, 400, duration=0.4)                  # chega em 0,4 s
+```
+```cpp
+mousenoise::Profile p = mousenoise::profiles::natural();
+p.duration = 0.4;
+mouse.move_to(800, 400, p);
+```
+
+Use um ou outro: `speed` e `duration` na mesma linha dão erro.
+
+### Passar por vários pontos e desenhar
+
+`move_through` passa em cima de cada ponto sem parar em nenhum e só reduz nas viradas. Serve para menus em cascata, em que o cursor não pode sair do caminho:
+
+![Menu em cascata e uma estrela desenhada](docs/through.svg)
+
+```python
+mouse.move_through([(300, 200), (300, 420), (560, 420)], target_width=24)
+
+with mouse.hold():                                     # desenha com o botão apertado
+    mouse.move_through([(600, 300), (700, 420), (560, 380)])
+```
+```cpp
+mouse.move_through({{300, 200}, {300, 420}, {560, 420}}, 24);
+{
+    auto botao = mouse.hold();                         // solta sozinho no fim do bloco
+    mouse.move_through({{600, 300}, {700, 420}, {560, 380}});
+}
+```
+
+O cursor fica dentro de uma faixa com a largura do `target_width`, medida em volta da linha entre os pontos. Num menu, passe a altura do item. Um valor menor deixa o traço mais fiel; um maior, as viradas mais abertas. Só o erro natural na chegada pode passar alguns pixels do último ponto (`overshoot_chance=0` desliga).
+
+### Rolar a página
+
+`120` equivale a um "clique" da rodinha. Positivo sobe, negativo desce. Os toques saem em sequências curtas, com uma pausa para o dedo voltar:
+
+![Toques da rodinha em cada estilo](docs/scroll.svg)
+
+```python
+mouse.scroll(-600)                                     # 5 toques para baixo
+mouse.scroll(-2400, profile="precise")                 # como quem está lendo
+mouse.scroll(-600, duration=0.5)                       # em meio segundo
+mouse.scroll(240, horizontal=True)                     # para a direita
+```
+```cpp
+mouse.scroll(-600);
+mouse.scroll(-2400, mousenoise::profiles::precise());
+mouse.scroll(240, /*horizontal=*/true);
+```
+
+Para ajustar o ritmo: `scroll_tick` (tempo entre toques), `scroll_burst` (toques por sequência) e `scroll_pause` (pausa entre sequências).
+
+### Parar no meio
+
+`stop()` interrompe a ação em andamento. Chame de outra thread ou de um atalho de teclado (aqui com `pip install pynput`):
+
+```python
+from mousenoise import MovementStopped
+from pynput import keyboard
+
+def ao_apertar(tecla):
+    if tecla == keyboard.Key.esc:
+        mouse.stop()
+
+keyboard.Listener(on_press=ao_apertar).start()
+try:
+    mouse.click(900, 500)
+except MovementStopped:
+    print("Parou antes de clicar.")
+```
+
+Quem estava movendo recebe `MovementStopped`: o clique que viria depois não acontece e o botão apertado é solto. Se não houver nada em andamento, `stop()` não faz nada e devolve `False`; para encerrar um laço inteiro, marque também uma variável sua. Em C++ é igual, com `mousenoise::MovementStopped`.
+
 ### Receita: o mais realista possível
 
 O `natural` já vem calibrado. Para ir além, informe o tamanho real do alvo, deixe o ponto de chegada variar e dê um tempo entre as ações, como quem está lendo a tela:
@@ -233,21 +325,20 @@ O `natural` já vem calibrado. Para ir além, informe o tamanho real do alvo, de
 import random
 import time
 
-from mousenoise import PROFILES, Mouse
+from mousenoise import Mouse
 
-PROFILES["realista"] = PROFILES["natural"].with_(end_spread=0.7)
-mouse = Mouse(profile="realista")                  # sem seed: cada execução sai diferente
+mouse = Mouse(profile="natural")                   # sem seed: cada execução sai diferente
 
 def clicar(x, y, w, h):
     """x, y, w, h: posição e tamanho do elemento na tela."""
-    mouse.click(x + w / 2, y + h / 2, target_width=min(w, h))
+    mouse.click_box(x, y, w, h)                    # ponto e cuidado saem do tamanho
     time.sleep(random.uniform(0.4, 1.5))           # pausa antes da próxima ação
 
 clicar(700, 480, 120, 40)
 ```
 
-- **`target_width` é o que mais conta:** é ele que faz um botão grande ser alcançado rápido e um ícone pequeno exigir cuidado.
-- **Com `end_spread`, passe sempre o tamanho real.** O padrão é 20 px, e num alvo menor que isso o clique pode cair fora.
+- **O tamanho do alvo é o que mais conta:** é ele que faz um botão grande ser alcançado rápido e um ícone pequeno exigir cuidado. O `click_box` já cuida disso; com `click`, passe o `target_width`.
+- **Com `click` e `end_spread`, passe sempre o tamanho real.** O padrão é 20 px, e num alvo menor que isso o clique pode cair fora.
 - **Só aumente o `speed` se precisar:** com `1.2`, o `natural` já passa do ritmo da maioria das pessoas. O caminho se ajusta sozinho à velocidade.
 - **Não exagere no tremor e na curva.** Valores altos parecem mais artificiais, não menos.
 
@@ -257,6 +348,7 @@ clicar(700, 480, 120, 40)
 |---|---|---|
 | `speed` | Velocidade geral; também [endireita o caminho](#rápido-sem-parecer-robô) | `1.0` |
 | `speed_straightness` | Quanto a velocidade endireita o caminho | `0.7` |
+| `duration` | Tempo total fixo, em s (`0` = calcula pela distância e pelo alvo) | `0` |
 | `arc_strength` | Quanto a trajetória curva (`0` = reta) | `0.12` |
 | `wobble` | Ondulação do caminho | `0.025` |
 | `tremor_px` | Tremor da mão, em px | `0.6` |
@@ -265,8 +357,10 @@ clicar(700, 480, 120, 40)
 | `end_spread` | Varia o ponto de chegada dentro do alvo: `0` = sempre exato, `1` = usa todo o `target_width` | `0` |
 | `click_pause_min` / `click_pause_max` | Espera entre chegar e clicar, em s | `0.04` / `0.14` |
 | `click_hold_min` / `click_hold_max` | Tempo com o botão apertado, em s | `0.06` / `0.13` |
+| `click_gap_min` / `click_gap_max` | Espera entre os cliques de um clique duplo, em s | `0.05` / `0.12` |
+| `scroll_tick` / `scroll_burst` / `scroll_pause` | Tempo entre toques, toques por sequência e pausa entre sequências | `0.045` / `5` / `0.22` |
 
-> **De onde vêm os números?** O ritmo foi ajustado para ficar perto do que estudos com mouse medem: em testes no padrão ISO 9241-9, as pessoas [raramente passam de 5 bits/s](https://yorku.ca/mack/hfes2009.html). O `natural` faz cerca de 4,8. Os tempos de clique são uma estimativa: não achamos um estudo com esses valores. O conjunto ainda não foi comparado com gravações de pessoas reais.
+> **De onde vêm os números?** O ritmo foi ajustado para ficar perto do que estudos com mouse medem: em testes no padrão ISO 9241-9, as pessoas [raramente passam de 5 bits/s](https://yorku.ca/mack/hfes2009.html). O `natural` faz cerca de 4,8. Os tempos de clique e de rolagem são uma estimativa: não achamos um estudo com esses valores. O conjunto ainda não foi comparado com gravações de pessoas reais.
 
 ## Mais exemplos
 
@@ -279,13 +373,16 @@ from mousenoise import CallbackBackend, Mouse
 
 mouse = Mouse(CallbackBackend(
     move=page.mouse.move,
-    press=lambda button: page.mouse.down(button=button),
-    release=lambda button: page.mouse.up(button=button),
+    press=lambda button: page.mouse.down(button=button, click_count=mouse.click_count),
+    release=lambda button: page.mouse.up(button=button, click_count=mouse.click_count),
+    scroll=lambda dx, dy: page.mouse.wheel(dx, -dy),       # no navegador, positivo desce
 ))
 box = page.locator("button").bounding_box()
-mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2,
-            target_width=min(box["width"], box["height"]))
+mouse.click_box(box["x"], box["y"], box["width"], box["height"])
+mouse.scroll(-600)                                         # aqui a unidade é px
 ```
+
+Sem o `click_count`, a página recebe dois cliques soltos em vez de um clique duplo.
 
 Exemplo completo, pronto para rodar: [`playwright_click.py`](python/examples/playwright_click.py).
 
@@ -516,7 +613,7 @@ mousenoise::play(path, [](int x, int y) { /* sua API */ });
 mousenoise::play_relative(path, [](int dx, int dy) { /* envio relativo */ });
 ```
 
-Backends Python: `Win32Backend` (padrão no Windows), `PynputBackend`, `PyAutoGUIBackend` e `CallbackBackend` (suas funções `move`, `position`, `press`, `release`, `move_relative`, ex.: Playwright).
+Backends Python: `Win32Backend` (padrão no Windows), `PynputBackend`, `PyAutoGUIBackend` e `CallbackBackend` (suas funções `move`, `position`, `press`, `release`, `move_relative`, `scroll`, ex.: Playwright).
 
 ## Perfis
 
@@ -535,6 +632,7 @@ Tabela completa em [SPEC.md §2](SPEC.md#2-perfil).
 ## Limitações conhecidas
 
 - **Bloqueante:** `move_to`, `play` e `follow` bloqueiam a thread atual até terminar; use `Tracker.step()` no seu próprio loop ou outra thread se precisar.
+- **Rolagem fora do Windows:** o sistema só aceita "cliques" inteiros da rodinha. Um valor que não seja múltiplo de 120 é guardado e completa a rolagem seguinte.
 - **`Mouse` em C++ é só Windows**; em outras plataformas use `generate_path`/`Tracker` + `play`.
 - **O overshoot passa alguns pixels do alvo.** Em alvos colados na borda da tela isso pode atrapalhar, principalmente no modo relativo. Desligue com `PROFILES["natural"].with_(overshoot_chance=0)`.
 - **Modo relativo na área de trabalho:** com "Aprimorar precisão do ponteiro" ligado, o Windows acelera os deltas e o cursor não para no ponto exato. Na área de trabalho, use o modo absoluto (padrão).

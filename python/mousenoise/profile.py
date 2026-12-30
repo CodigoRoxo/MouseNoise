@@ -18,6 +18,7 @@ class Profile:
     timing_jitter: float = 0.15
     speed: float = 1.0
     speed_straightness: float = 0.7  # quanto a velocidade endireita o caminho (0 = só muda o tempo)
+    duration: float = 0.0  # > 0 = tempo total fixo (s), no lugar da Lei de Fitts e de `speed`
 
     # Forma
     arc_strength: float = 0.12
@@ -50,6 +51,15 @@ class Profile:
     click_pause_max: float = 0.14
     click_hold_min: float = 0.06
     click_hold_max: float = 0.13
+    click_gap_min: float = 0.05  # entre os cliques de um clique duplo ou triplo
+    click_gap_max: float = 0.12
+
+    # Rolagem: toques em sequências curtas, com pausa para o dedo voltar
+    scroll_step: float = 120.0  # tamanho de um toque (120 = um "clique" da rodinha)
+    scroll_tick: float = 0.045  # s entre toques da mesma sequência
+    scroll_burst: float = 5.0  # toques por sequência
+    scroll_pause: float = 0.22  # s entre sequências
+    scroll_jitter: float = 0.35  # variação dos três de cima
 
     def with_(self, **changes) -> "Profile":
         """Cópia com alterações: ``PROFILES['natural'].with_(tremor_px=0)``."""
@@ -67,23 +77,27 @@ PROFILES: dict[str, Profile] = {
         overshoot_chance=0.05, overshoot_min_px=2.0, overshoot_max_px=6.0,
         undershoot_chance=0.45, undershoot_max=0.05,
         hook_chance=0.35, hook_min_px=1.0, hook_max_px=4.0,
-        click_pause_min=0.08, click_pause_max=0.22,
+        click_pause_min=0.08, click_pause_max=0.22, click_gap_min=0.07, click_gap_max=0.14,
+        scroll_tick=0.07, scroll_burst=3.0, scroll_pause=0.3,
     ),
     "fast": Profile(
         fitts_a=0.05, fitts_b=0.14, arc_strength=0.07, wobble=0.015, peak_velocity_at=0.38,
         overshoot_chance=0.4, overshoot_min_px=5.0, overshoot_max_px=16.0, undershoot_chance=0.2,
         hook_chance=0.5, hook_min_px=2.0, hook_max_px=6.0,
         click_pause_min=0.01, click_pause_max=0.06, click_hold_min=0.05, click_hold_max=0.09,
+        click_gap_min=0.03, click_gap_max=0.07, scroll_tick=0.025, scroll_burst=8.0, scroll_pause=0.15,
     ),
     "lazy": Profile(
         fitts_a=0.25, fitts_b=0.24, arc_strength=0.18, wobble=0.04, tremor_px=0.9,
         overshoot_chance=0.1, undershoot_chance=0.35, hook_chance=0.7, settle_time=0.08,
         click_pause_min=0.1, click_pause_max=0.3, click_hold_min=0.08, click_hold_max=0.17,
+        click_gap_min=0.08, click_gap_max=0.16, scroll_tick=0.06, scroll_burst=4.0, scroll_pause=0.35,
     ),
     "robotic": Profile(
         duration_jitter=0.0, timing_jitter=0.0, arc_strength=0.0, wobble=0.0, tremor_px=0.0,
         peak_velocity_at=0.5, overshoot_chance=0.0, undershoot_chance=0.0, hook_chance=0.0,
         click_pause_min=0.0, click_pause_max=0.0, click_hold_min=0.07, click_hold_max=0.07,
+        click_gap_min=0.07, click_gap_max=0.07, scroll_jitter=0.0,
     ),
 }
 

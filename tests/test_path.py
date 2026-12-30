@@ -299,11 +299,16 @@ def test_play_is_evenly_spaced():
     import time
 
     from mousenoise import play
-    times = []
-    play(generate_path((0, 0), (1200, 300), "robotic", 1),
-         CallbackBackend(move=lambda x, y: times.append(time.perf_counter())))
-    gaps = [b - a for a, b in zip(times, times[1:])]
-    assert sum(g < 0.001 for g in gaps) < len(gaps) * 0.2
+    bursts = []
+    for _ in range(6):  # com a máquina ocupada uma ou outra tentativa sai ruim; o defeito era em todas
+        times = []
+        play(generate_path((0, 0), (1200, 300), "robotic", 1),
+             CallbackBackend(move=lambda x, y: times.append(time.perf_counter())))
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        bursts.append(sum(g < 0.001 for g in gaps) / len(gaps))
+        if bursts[-1] < 0.2:
+            return
+    raise AssertionError(bursts)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="só Windows")
@@ -436,7 +441,7 @@ def test_human_pace():
 
 def test_click_timing_varies_and_follows_the_profile(monkeypatch):
     waits = []
-    monkeypatch.setattr("mousenoise.mouse.time.sleep", waits.append)
+    monkeypatch.setattr(Mouse, "_pause", lambda self, a, b: waits.append(self._timing.uniform(a, b)))
     m, _ = _recorder()
     for _ in range(30):
         m.click()

@@ -4,13 +4,19 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 import time
-from contextlib import contextmanager
-from typing import Callable, Iterator, Optional, Protocol, Sequence
+from contextlib import contextmanager, nullcontext
+from typing import Callable, Iterable, Iterator, Optional, Protocol, Sequence
 
 from .noise import Rng
-from .path import Point, Tracker, _validate_profile, generate_path, lround, to_deltas
+from .path import (Point, Tracker, _validate_profile, generate_path, generate_path_through, generate_scroll,
+                   lround, point_in_box, to_deltas)
 from .profile import Profile, get_profile
+
+
+class MovementStopped(Exception):
+    """A ação em andamento foi interrompida por :meth:`Mouse.stop`."""
 
 
 class Backend(Protocol):
@@ -19,6 +25,24 @@ class Backend(Protocol):
     def move_relative(self, dx: int, dy: int) -> None: ...
     def press(self, button: str) -> None: ...
     def release(self, button: str) -> None: ...
+    # dx > 0 = direita, dy > 0 = para cima; 120 = um "clique" da rodinha. Só para Mouse.scroll.
+    def scroll(self, dx: int, dy: int) -> None: ...
+
+
+class _Notches:
+    """Junta frações até dar um "clique" inteiro, para APIs que só rolam de clique em clique."""
+
+    def __init__(self):
+        self._left = [0, 0]
+
+    def __call__(self, *amounts):
+        out = []
+        for i, amount in enumerate(amounts):
+            total = self._left[i] + amount
+            whole = int(total / 120)
+            self._left[i] = total - whole * 120
+            out.append(whole)
+        return out
 
 
 class Win32Backend:
@@ -68,12 +92,19 @@ class Win32Backend:
     def release(self, button="left"):
         self._button(button, 1)
 
+    def scroll(self, dx, dy):
+        if dy:
+            self._u.mouse_event(0x0800, 0, 0, int(dy), 0)  # MOUSEEVENTF_WHEEL
+        if dx:
+            self._u.mouse_event(0x1000, 0, 0, int(dx), 0)  # MOUSEEVENTF_HWHEEL
+
 
 class PynputBackend:
     def __init__(self):
         from pynput.mouse import Button, Controller
 
         self._m, self._b = Controller(), Button
+        self._notches = _Notches()
 
     def position(self):
         x, y = self._m.position
@@ -91,6 +122,15 @@ class PynputBackend:
     def release(self, button="left"):
         self._m.release(getattr(self._b, button))
 
+    def click_group(self):
+        """O macOS só reconhece um clique duplo se os cliques vierem no mesmo grupo."""
+        return self._m
+
+    def scroll(self, dx, dy):
+        dx, dy = self._notches(dx, dy)
+        if dx or dy:
+            self._m.scroll(dx, dy)
+
 
 class PyAutoGUIBackend:
     def __init__(self):
@@ -99,6 +139,7 @@ class PyAutoGUIBackend:
         pyautogui.PAUSE = 0
         pyautogui.MINIMUM_DURATION = 0
         self._g = pyautogui
+        self._notches = _Notches()
 
     def position(self):
         x, y = self._g.position()
@@ -116,6 +157,17 @@ class PyAutoGUIBackend:
     def release(self, button="left"):
         self._g.mouseUp(button=button, _pause=False)
 
+    def scroll(self, dx, dy):
+        if sys.platform == "win32":
+            if dx:
+                raise NotImplementedError("no Windows, o pyautogui não rola na horizontal; use o Win32Backend")
+        else:
+            dx, dy = self._notches(dx, dy)
+        if dy:
+            self._g.vscroll(dy, _pause=False)
+        if dx:
+            self._g.hscroll(dx, _pause=False)
+
 
 class CallbackBackend:
     """Para engines, jogos, Selenium, Playwright, testes... qualquer coisa."""
@@ -124,12 +176,16 @@ class CallbackBackend:
                  position: Optional[Callable[[], tuple[int, int]]] = None,
                  press: Optional[Callable[[str], None]] = None,
                  release: Optional[Callable[[str], None]] = None,
-                 move_relative: Optional[Callable[[int, int], None]] = None):
+                 move_relative: Optional[Callable[[int, int], None]] = None,
+                 scroll: Optional[Callable[[int, int], None]] = None):
+        """``scroll(dx, dy)`` recebe ``dy > 0`` para cima; no navegador é o contrário, então
+        passe ``-dy`` (ex.: ``lambda dx, dy: page.mouse.wheel(dx, -dy)``)."""
         self._move = move
         self._pos = position
         self._press = press
         self._release = release
         self._move_rel = move_relative
+        self._scroll = scroll
         self._last = (0, 0)
 
     def position(self):
@@ -152,6 +208,11 @@ class CallbackBackend:
     def release(self, button="left"):
         if self._release:
             self._release(button)
+
+    def scroll(self, dx, dy):
+        if self._scroll is None:
+            raise NotImplementedError("passe scroll= para poder rolar a página")
+        self._scroll(dx, dy)
 
 
 def default_backend() -> Backend:
@@ -179,23 +240,39 @@ def _sleep_until(due: float) -> None:
         time.sleep(0)
 
 
-def play(path: Sequence[Point], backend: Backend) -> None:
-    """Reproduz a trajetória respeitando os tempos de cada ponto."""
+def _wait_until(due: float, stopped: Optional[Callable[[], bool]] = None) -> None:
+    """Espera até ``due``; se ``stopped()`` virar True no meio, lança :class:`MovementStopped`."""
+    while stopped is not None:
+        if stopped():
+            raise MovementStopped("movimento interrompido por stop()")
+        now = time.perf_counter()
+        if due - now <= 0.03:
+            break
+        _sleep_until(now + 0.03)
+    _sleep_until(due)
+
+
+def play(path: Sequence[Point], backend: Backend, stopped: Optional[Callable[[], bool]] = None) -> None:
+    """Reproduz a trajetória respeitando os tempos de cada ponto.
+
+    ``stopped``: função consultada a cada ponto; True interrompe com :class:`MovementStopped`.
+    """
     t0 = time.perf_counter()
     last = None
     for p in path:
-        _sleep_until(t0 + p.t)
+        _wait_until(t0 + p.t, stopped)
         xy = (lround(p.x), lround(p.y))
         if xy != last:
             backend.move(*xy)
             last = xy
 
 
-def play_relative(path: Sequence[Point], backend: Backend) -> None:
+def play_relative(path: Sequence[Point], backend: Backend,
+                  stopped: Optional[Callable[[], bool]] = None) -> None:
     """Reproduz a trajetória enviando deslocamentos relativos (raw input)."""
     t0 = time.perf_counter()
     for dx, dy, t in to_deltas(path):
-        _sleep_until(t0 + t)
+        _wait_until(t0 + t, stopped)
         backend.move_relative(dx, dy)
 
 
@@ -210,7 +287,8 @@ class Mouse:
     >>> m.profile = "lazy"                          # troca a base daqui em diante
 
     A linha vence o bloco, que vence a base. Qualquer campo de :class:`Profile`
-    também pode ser passado solto (``tremor_px=0``); ``speed`` multiplica.
+    também pode ser passado solto (``tremor_px=0``); ``speed`` multiplica e
+    ``duration=0.4`` fixa o tempo do movimento em segundos.
     """
 
     def __init__(self, backend: Optional[Backend] = None,
@@ -230,6 +308,11 @@ class Mouse:
         self._seed = seed
         # Tempos de clique usam um sorteio próprio, para não mudar a sequência das trajetórias.
         self._timing = Rng(int.from_bytes(os.urandom(8), "little") if seed is None else seed ^ 0x5DEECE66D)
+        #: Nº do clique em andamento: 2 no segundo de um clique duplo. Útil para APIs que pedem
+        #: isso, como o Playwright: ``page.mouse.down(click_count=mouse.click_count)``.
+        self.click_count = 1
+        self._busy = 0
+        self._stop = threading.Event()
 
     @property
     def profile(self) -> Profile:
@@ -246,7 +329,12 @@ class Mouse:
         p = base if profile is None else get_profile(profile)
         changes = {k: v for k, v in changes.items() if v is not None}
         if "speed" in changes:
-            changes["speed"] = p.speed * float(changes["speed"])
+            if "duration" in changes:
+                raise ValueError("passe speed ou duration, não os dois")
+            k = float(changes["speed"])
+            changes["speed"] = p.speed * k
+            if p.duration > 0.0 and k > 0.0:  # acelera também o tempo fixado por fora
+                changes["duration"] = p.duration / k
         if "target_width" in changes:
             changes["target_width"] = max(1.0, float(changes["target_width"]))
         p = p.with_(**changes) if changes else p
@@ -289,17 +377,59 @@ class Mouse:
         style = self._style(profile, target_width=target_width, speed=speed, **changes)
         return generate_path(self.backend.position(), (x, y), style, self._next_seed())
 
+    @contextmanager
+    def _action(self):
+        """Marca que há uma ação em andamento, que :meth:`stop` pode interromper."""
+        if self._busy == 0:
+            self._stop.clear()
+        self._busy += 1
+        try:
+            yield
+        finally:
+            self._busy -= 1
+
+    def stop(self) -> bool:
+        """Interrompe a ação em andamento; chame de outra thread ou de um atalho de teclado.
+
+        Quem chamou ``move_to``, ``click``, ``drag_to``, ``scroll``... recebe
+        :class:`MovementStopped`: o clique que viria depois não acontece e o botão
+        apertado por ``click``/``drag_to``/``hold`` é solto. Devolve False, sem efeito, se
+        não houver nada em andamento.
+        """
+        if self._busy == 0:
+            return False
+        self._stop.set()
+        return True
+
     def _run(self, path: Sequence[Point]) -> None:
-        (play_relative if self.relative else play)(path, self.backend)
+        with self._action():
+            (play_relative if self.relative else play)(path, self.backend, self._stop.is_set)
+
+    def _pause(self, low: float, high: float) -> None:
+        _wait_until(time.perf_counter() + self._timing.uniform(low, high), self._stop.is_set)
 
     def move_to(self, x: float, y: float, target_width: Optional[float] = None,
                 speed: Optional[float] = None, *, profile: "Profile | str | None" = None,
                 **changes) -> None:
         """Move até (x, y). ``target_width`` = tamanho do elemento em px.
 
-        ``profile`` e campos soltos (``tremor_px=0``) valem só para este movimento.
+        ``profile`` e campos soltos (``tremor_px=0``, ``duration=0.4``) valem só para
+        este movimento.
         """
         self._run(self.path_to(x, y, target_width, speed, profile=profile, **changes))
+
+    def move_through(self, points: Iterable[Sequence[float]], target_width: Optional[float] = None,
+                     speed: Optional[float] = None, *, profile: "Profile | str | None" = None,
+                     **changes) -> None:
+        """Passa por todos os pontos sem parar em nenhum e termina no último.
+
+        >>> mouse.move_through([(300, 200), (300, 420), (560, 420)])   # menu em cascata
+        """
+        style = self._style(profile, target_width=target_width, speed=speed, **changes)
+        points = list(points)
+        if not points:
+            raise ValueError("passe pelo menos um ponto")
+        self._run(generate_path_through([self.backend.position(), *points], style, self._next_seed()))
 
     def move_by(self, dx: float, dy: float, target_width: Optional[float] = None,
                 speed: Optional[float] = None, *, profile: "Profile | str | None" = None,
@@ -307,38 +437,93 @@ class Mouse:
         """Movimento relativo de (dx, dy) — ex.: alvo achado a partir do centro do FOV."""
         style = self._style(profile, target_width=target_width, speed=speed, **changes)
         path = generate_path((0, 0), (dx, dy), style, self._next_seed())
-        if self.relative:
-            play_relative(path, self.backend)
-        else:
+        if not self.relative:
             ox, oy = self.backend.position()
-            play([Point(p.x + ox, p.y + oy, p.t) for p in path], self.backend)
+            path = [Point(p.x + ox, p.y + oy, p.t) for p in path]
+        self._run(path)
+
+    def press(self, button: str = "left") -> None:
+        """Aperta e deixa apertado. Prefira :meth:`hold`, que solta sozinho."""
+        self.backend.press(button)
+
+    def release(self, button: str = "left") -> None:
+        self.backend.release(button)
+
+    @contextmanager
+    def hold(self, button: str = "left") -> "Iterator[Mouse]":
+        """Botão apertado só dentro do ``with``; solta mesmo se der erro no meio.
+
+        >>> with mouse.hold():
+        ...     mouse.move_through([(300, 200), (420, 260), (300, 320)])   # desenha
+        """
+        try:
+            self.press(button)
+            yield self
+        finally:
+            self.release(button)
 
     def drag_to(self, x: float, y: float, button: str = "left", **kw) -> None:
         """Arrasta da posição atual até (x, y) com ``button`` pressionado."""
         style = self._style(**kw)
         path = self.path_to(x, y, **kw)  # parâmetro inválido falha antes de apertar o botão
-        try:
-            self.backend.press(button)
-            time.sleep(self._timing.uniform(style.click_hold_min, style.click_hold_max))
+        with self._action(), self.hold(button):
+            self._pause(style.click_hold_min, style.click_hold_max)
             self._run(path)
-            time.sleep(self._timing.uniform(style.click_pause_min, style.click_pause_max))
-        finally:
-            self.backend.release(button)
+            self._pause(style.click_pause_min, style.click_pause_max)
 
     def click(self, x: Optional[float] = None, y: Optional[float] = None, button: str = "left",
-              **kw) -> None:
-        """Move até (x, y) e clica. Sem coordenadas, clica onde o cursor já está."""
+              clicks: int = 1, **kw) -> None:
+        """Move até (x, y) e clica. Sem coordenadas, clica onde o cursor já está.
+
+        ``clicks=2`` é clique duplo; ``clicks=3``, triplo.
+        """
         if (x is None) != (y is None):
             raise ValueError("passe x e y juntos, ou nenhum dos dois para clicar no lugar")
+        if clicks < 1:
+            raise ValueError(f"clicks deve ser >= 1, recebido {clicks}")
         style = self._style(**kw)
-        if x is not None:
-            self.move_to(x, y, **kw)
-            time.sleep(self._timing.uniform(style.click_pause_min, style.click_pause_max))
-        try:
-            self.backend.press(button)
-            time.sleep(self._timing.uniform(style.click_hold_min, style.click_hold_max))
-        finally:
-            self.backend.release(button)
+        with self._action():
+            if x is not None:
+                self.move_to(x, y, **kw)
+                self._pause(style.click_pause_min, style.click_pause_max)
+            try:
+                with getattr(self.backend, "click_group", nullcontext)():
+                    for n in range(1, clicks + 1):
+                        if n > 1:
+                            self._pause(style.click_gap_min, style.click_gap_max)
+                        self.click_count = n
+                        with self.hold(button):
+                            self._pause(style.click_hold_min, style.click_hold_max)
+            finally:
+                self.click_count = 1
+
+    def double_click(self, x: Optional[float] = None, y: Optional[float] = None, button: str = "left",
+                     **kw) -> None:
+        """O mesmo que ``click(x, y, clicks=2)``."""
+        self.click(x, y, button, 2, **kw)
+
+    def click_box(self, left: float, top: float, width: float, height: float, button: str = "left",
+                  clicks: int = 1, **kw) -> None:
+        """Clica num elemento a partir da caixa dele (canto e tamanho).
+
+        O ponto varia a cada clique, sempre dentro da caixa, e o cuidado na chegada sai
+        do tamanho dela. ``mouse.click_box(*pyautogui.locateOnScreen("ok.png"))``
+        """
+        x, y = point_in_box(left, top, width, height, self._timing.next_u64())
+        self.click(x, y, button, clicks, **{"target_width": min(width, height), "end_spread": 0.0, **kw})
+
+    def scroll(self, amount: float, horizontal: bool = False, *,
+               profile: "Profile | str | None" = None, **changes) -> None:
+        """Rola onde o cursor está: positivo sobe, negativo desce; 120 = um "clique" da rodinha.
+
+        Com ``horizontal=True``, positivo vai para a direita. ``duration=1.5`` fixa o tempo total.
+        """
+        steps = generate_scroll(amount, self._style(profile, **changes), self._timing.next_u64())
+        with self._action():
+            t0 = time.perf_counter()
+            for d, t in steps:
+                _wait_until(t0 + t, self._stop.is_set)
+                self.backend.scroll(*((d, 0) if horizontal else (0, d)))
 
     def tracker(self, start: Optional[Sequence[float]] = None,
                 target_width: Optional[float] = None,

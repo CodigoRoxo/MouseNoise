@@ -108,3 +108,47 @@ def test_tracker_matches_cpp(prof, seed, width, speed):
         py_deltas.append(tr_d.step_delta((gx, gy), dt, drift=drift))
     cpp_deltas = _cpp(prof, seed, -37.5, 12.5, 845.5, -300.5, width, speed, "td")
     assert [(int(a), int(b)) for a, b, _ in cpp_deltas] == [(a, b) for a, b, _ in py_deltas]
+
+
+ROUTES = [
+    [(100, 100), (300, 100), (300, 260), (520, 260)],
+    [(0, 0), (400, 0), (10, 5)],
+    [(5, 5), (5.2, 5.1), (300, 40), (300.1, 40.2)],
+    [(900 - 37.5 * i, 300 + (i % 3) * 21.25) for i in range(20)],
+    [(3 * i, i * i / 40) for i in range(120)],
+]
+
+
+@pytest.mark.skipif(EXE is None, reason="compile cpp/tools/dump_path.cpp primeiro")
+@pytest.mark.parametrize("prof", ["natural", "precise", "fast", "lazy", "robotic", "spread"])
+@pytest.mark.parametrize("route", range(len(ROUTES)))
+@pytest.mark.parametrize("seed,width,speed,duration", [(1, 20, 1, 0), (7, 6, 2.5, 0), (42, 60, 0.6, 0), (9, 24, 1, 0.45)])
+def test_through_and_duration_match_cpp(prof, route, seed, width, speed, duration):
+    from mousenoise import PROFILES, generate_path_through
+    p = PROFILES["natural"].with_(end_spread=1.0) if prof == "spread" else PROFILES[prof]
+    p = p.with_(target_width=width, speed=speed, duration=duration)
+    points = ROUTES[route]
+    py = generate_path_through(points, p, seed)
+    cpp = _cpp("through", prof, seed, width, speed, duration, *[repr(float(v)) for q in points for v in q])
+    assert len(cpp) == len(py)
+    for (cx, cy, ct), q in zip(cpp, py):
+        assert abs(cx - q.x) < 1e-6 and abs(cy - q.y) < 1e-6 and abs(ct - q.t) < 1e-9
+
+
+@pytest.mark.skipif(EXE is None, reason="compile cpp/tools/dump_path.cpp primeiro")
+@pytest.mark.parametrize("prof", ["natural", "precise", "fast", "lazy", "robotic"])
+@pytest.mark.parametrize("seed,amount,speed,duration", [(1, -600, 1, 0), (2, 3000, 2, 0), (3, -1250, 1, 1.5), (4, 0, 1, 0)])
+def test_scroll_matches_cpp(prof, seed, amount, speed, duration):
+    from mousenoise import PROFILES, generate_scroll
+    py = generate_scroll(amount, PROFILES[prof].with_(speed=speed, duration=duration), seed)
+    cpp = _cpp("scroll", prof, seed, amount, speed, duration)
+    assert [int(a) for a, _ in cpp] == [s.amount for s in py]
+    assert all(abs(t - s.t) < 1e-9 for (_, t), s in zip(cpp, py))
+
+
+@pytest.mark.skipif(EXE is None, reason="compile cpp/tools/dump_path.cpp primeiro")
+@pytest.mark.parametrize("box", [(100, 200, 120, 40), (-300, 50, 7, 3), (10.6, 20.4, 33.3, 12.5)])
+def test_point_in_box_matches_cpp(box):
+    from mousenoise import point_in_box
+    for seed in range(12):
+        assert _cpp("box", seed, *box) == [point_in_box(*box, seed=seed)]

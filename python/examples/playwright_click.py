@@ -18,11 +18,13 @@ HTML = """
 
 def mouse_for(page, **kwargs) -> Mouse:
     """Liga o MouseNoise ao mouse virtual de uma página do Playwright."""
-    return Mouse(CallbackBackend(
+    mouse = Mouse(CallbackBackend(
         move=page.mouse.move,
-        press=lambda button: page.mouse.down(button=button),
-        release=lambda button: page.mouse.up(button=button),
+        press=lambda button: page.mouse.down(button=button, click_count=mouse.click_count),
+        release=lambda button: page.mouse.up(button=button, click_count=mouse.click_count),
+        scroll=lambda dx, dy: page.mouse.wheel(dx, -dy),  # no navegador, positivo desce
     ), **kwargs)
+    return mouse
 
 
 if __name__ == "__main__":
@@ -33,8 +35,7 @@ if __name__ == "__main__":
 
         mouse = mouse_for(page, profile="natural")
         box = page.locator("button").bounding_box()
-        mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2,
-                    target_width=min(box["width"], box["height"]))
+        mouse.click_box(box["x"], box["y"], box["width"], box["height"])
 
         print(page.locator("button").text_content())  # Clicado!
         browser.close()

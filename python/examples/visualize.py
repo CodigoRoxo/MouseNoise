@@ -10,7 +10,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "python"))
 
-from mousenoise import PROFILES, Tracker, generate_path  # noqa: E402
+from mousenoise import PROFILES, Tracker, generate_path, generate_path_through, generate_scroll  # noqa: E402
 
 DOCS = ROOT / "docs"
 INK, RED, BLUE, GRAY = "#111", "#d33", "#2466d1", "#bbb"
@@ -175,6 +175,48 @@ def speed():
     s.save("speed.svg")
 
 
+def through():
+    s = Svg(1000, 430, "Passar por vários pontos sem parar")
+    s.text(24, 62, "move_through: o cursor toca em cada ponto e só reduz nas viradas. Pontos mais juntos = mais devagar.", 13)
+    menu = [(60, 120), (230, 120), (230, 290), (430, 290)]
+    for (x, y), label in zip(menu, ["início", "1", "2", "3"]):
+        s.raw(f'<rect x="{x - 46}" y="{y - 14}" width="92" height="28" rx="6" fill="#f4f6fa" stroke="#dde3ee"/>')
+        s.text(x, y - 22 if label == "1" else y + 34, label, 13, "#666", anchor="middle")
+    for seed, col in [(3, INK), (8, BLUE), (14, RED)]:
+        pts = generate_path_through(menu, "natural", seed, target_width=28)
+        s.path(pts, col, 1.3, dots=1.7)
+    s.text(245, 385, "menu em cascata: 3 seeds", 13, "#666", anchor="middle")
+    s.raw('<line x1="520" y1="85" x2="520" y2="395" stroke="#eee" stroke-width="2"/>')
+    star = []
+    for i in range(11):
+        r, a = (125, 52)[i % 2], -math.pi / 2 + i * math.pi / 5
+        star.append((765 + r * math.cos(a), 235 + r * math.sin(a)))
+    s.path(generate_path_through(star, "precise", 5), INK, 1.6, dots=1.6)
+    for x, y in star:
+        s.dot(x, y, 6, RED, ring=True)
+    s.text(765, 385, "desenho com o botão apertado: with mouse.hold()", 13, "#666", anchor="middle")
+    s.save("through.svg")
+
+
+def scroll():
+    s = Svg(1000, 300, "Rolagem: toques em sequência, com pausa para o dedo voltar")
+    s.text(24, 62, "Cada traço é um toque da rodinha em mouse.scroll(-2400): 20 toques.", 13)
+    styles = [("natural", INK), ("precise", BLUE), ("fast", RED), ("robotic", "#999")]
+    runs = [(name, col, generate_scroll(-2400, name, seed=6)) for name, col in styles]
+    longest = max(st[-1].t for _, _, st in runs)
+    for i, (name, col, steps) in enumerate(runs):
+        y = 100 + i * 45
+        s.text(24, y + 5, name, 15, col, True)
+        s.raw(f'<line x1="130" y1="{y}" x2="930" y2="{y}" stroke="#eee" stroke-width="2"/>')
+        for q in steps:
+            x = 130 + 800 * q.t / longest
+            s.raw(f'<line x1="{x:.1f}" y1="{y - 11}" x2="{x:.1f}" y2="{y + 11}" stroke="{col}" stroke-width="3" '
+                  'stroke-linecap="round"/>')
+        s.text(976, y + 5, f"{steps[-1].t:.1f} s", 13, "#666", anchor="end")
+    s.text(130, 282, "tempo →", 13, "#666")
+    s.save("scroll.svg")
+
+
 def tracking():
     s = Svg(1000, 420, "Alvo em movimento: preservação de velocidade + ponto futuro")
     tr = Tracker((80, 320), "natural", seed=42)
@@ -307,4 +349,5 @@ def rcs():
 
 
 if __name__ == "__main__":
-    preview(); variety(); profiles(); hook(); overshoot(); velocity(); speed(); tracking(); rcs()
+    preview(); variety(); profiles(); hook(); overshoot(); velocity(); speed(); through(); scroll()
+    tracking(); rcs()

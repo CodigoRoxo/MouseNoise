@@ -10,9 +10,11 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <initializer_list>
 #include <optional>
@@ -95,6 +97,7 @@ struct Profile {
     double sample_rate = 125.0, timing_jitter = 0.15;
     double speed = 1.0;  // multiplicador de velocidade (2.0 = metade do tempo)
     double speed_straightness = 0.7;  // quanto a velocidade endireita o caminho (0 = só muda o tempo)
+    double duration = 0.0;  // > 0 = tempo total fixo (s), no lugar da Lei de Fitts e de `speed`
     double arc_strength = 0.12, arc_same_side = 0.8;
     double wobble = 0.025, wobble_max_px = 18.0, wobble_frequency = 2.5;
     double tremor_px = 0.6;
@@ -109,6 +112,13 @@ struct Profile {
     // Clique (s): espera entre chegar e apertar, e tempo com o botão apertado.
     double click_pause_min = 0.04, click_pause_max = 0.14;
     double click_hold_min = 0.06, click_hold_max = 0.13;
+    double click_gap_min = 0.05, click_gap_max = 0.12;  // entre os cliques de um clique duplo ou triplo
+    // Rolagem: toques em sequências curtas, com pausa para o dedo voltar.
+    double scroll_step = 120.0;   // tamanho de um toque (120 = um "clique" da rodinha)
+    double scroll_tick = 0.045;   // s entre toques da mesma sequência
+    double scroll_burst = 5.0;    // toques por sequência
+    double scroll_pause = 0.22;   // s entre sequências
+    double scroll_jitter = 0.35;  // variação dos três de cima
 };
 
 namespace profiles {
@@ -118,7 +128,8 @@ inline Profile precise() {
     p.tremor_px = 0.3; p.overshoot_chance = 0.05; p.overshoot_min_px = 2.0; p.overshoot_max_px = 6.0;
     p.undershoot_chance = 0.45; p.undershoot_max = 0.05;
     p.hook_chance = 0.35; p.hook_min_px = 1.0; p.hook_max_px = 4.0;
-    p.click_pause_min = 0.08; p.click_pause_max = 0.22; return p;
+    p.click_pause_min = 0.08; p.click_pause_max = 0.22; p.click_gap_min = 0.07; p.click_gap_max = 0.14;
+    p.scroll_tick = 0.07; p.scroll_burst = 3.0; p.scroll_pause = 0.3; return p;
 }
 inline Profile fast() {
     Profile p; p.fitts_a = 0.05; p.fitts_b = 0.14; p.arc_strength = 0.07; p.wobble = 0.015;
@@ -126,6 +137,7 @@ inline Profile fast() {
     p.overshoot_max_px = 16.0; p.undershoot_chance = 0.2;
     p.hook_chance = 0.5; p.hook_min_px = 2.0; p.hook_max_px = 6.0;
     p.click_pause_min = 0.01; p.click_pause_max = 0.06; p.click_hold_min = 0.05; p.click_hold_max = 0.09;
+    p.click_gap_min = 0.03; p.click_gap_max = 0.07; p.scroll_tick = 0.025; p.scroll_burst = 8.0; p.scroll_pause = 0.15;
     return p;
 }
 inline Profile lazy() {
@@ -133,22 +145,50 @@ inline Profile lazy() {
     p.tremor_px = 0.9; p.overshoot_chance = 0.1; p.undershoot_chance = 0.35;
     p.hook_chance = 0.7; p.settle_time = 0.08;
     p.click_pause_min = 0.1; p.click_pause_max = 0.3; p.click_hold_min = 0.08; p.click_hold_max = 0.17;
+    p.click_gap_min = 0.08; p.click_gap_max = 0.16; p.scroll_tick = 0.06; p.scroll_burst = 4.0; p.scroll_pause = 0.35;
     return p;
 }
 inline Profile robotic() {
     Profile p; p.duration_jitter = 0; p.timing_jitter = 0; p.arc_strength = 0; p.wobble = 0;
     p.tremor_px = 0; p.peak_velocity_at = 0.5; p.overshoot_chance = 0; p.undershoot_chance = 0;
     p.hook_chance = 0; p.click_pause_min = p.click_pause_max = 0; p.click_hold_min = p.click_hold_max = 0.07;
-    return p;
+    p.click_gap_min = p.click_gap_max = 0.07; p.scroll_jitter = 0; return p;
 }
 }  // namespace profiles
 
 struct Vec2 { double x, y; };
 struct Point { double x, y, t; };
+struct ScrollStep { int amount; double t; };  // 120 = um "clique" da rodinha; > 0 sobe
 
 // ---------------------------------------------------------------- Path (SPEC §3)
 namespace detail {
 inline double min_jerk(double w) { return w * w * w * (10.0 + w * (-15.0 + 6.0 * w)); }
+
+inline std::vector<double> sample_times(double dur, Rng& rng, const Profile& p) {
+    int n = (std::max)(2, static_cast<int>(std::ceil(dur * p.sample_rate)));
+    double dt = 1.0 / p.sample_rate;
+    std::vector<double> ts{0.0};
+    double acc = 0.0;
+    for (int i = 0; i < n; ++i) {
+        acc += dt * (1.0 + rng.uniform(-p.timing_jitter, p.timing_jitter));
+        ts.push_back(acc);
+    }
+    double k = dur / acc;
+    for (double& t : ts) t *= k;
+    return ts;
+}
+
+// Expoente que leva o pico de velocidade para peak_velocity_at.
+inline double warp(const Profile& p) {
+    return std::log(0.5) / std::log((std::min)(0.95, (std::max)(0.05, p.peak_velocity_at)));
+}
+
+inline double hook_size(double dist, Rng& rng, const Profile& p) {
+    // Duas chamadas separadas: em C++ a ordem dos operandos de `*` não é definida.
+    double hs = rng.sign();
+    double hm = rng.uniform(p.hook_min_px, p.hook_max_px);
+    return hs * hm * (std::min)(1.0, dist / 150.0);
+}
 
 inline std::vector<Point> segment(Vec2 a, Vec2 b, double dur, Rng& rng, const Profile& p,
                                   bool allow_hook, double scale, double t0) {
@@ -170,26 +210,11 @@ inline std::vector<Point> segment(Vec2 a, Vec2 b, double dur, Rng& rng, const Pr
     double wob = (std::min)(p.wobble * dist, p.wobble_max_px) * scale;
 
     double hook = 0.0;
-    if (allow_hook && rng.chance(p.hook_chance)) {
-        // Duas chamadas separadas: em C++ a ordem dos operandos de `*` não é definida.
-        double hs = rng.sign();
-        double hm = rng.uniform(p.hook_min_px, p.hook_max_px);
-        hook = hs * hm * (std::min)(1.0, dist / 150.0);
-    }
+    if (allow_hook && rng.chance(p.hook_chance)) hook = hook_size(dist, rng, p);
 
-    int n = (std::max)(2, static_cast<int>(std::ceil(dur * p.sample_rate)));
-    double dt = 1.0 / p.sample_rate;
-    std::vector<double> ts{0.0};
-    double acc = 0.0;
-    for (int i = 0; i < n; ++i) {
-        acc += dt * (1.0 + rng.uniform(-p.timing_jitter, p.timing_jitter));
-        ts.push_back(acc);
-    }
-    double k = dur / acc;
-    for (double& t : ts) t *= k;
-
-    double peak = (std::min)(0.95, (std::max)(0.05, p.peak_velocity_at));
-    double expo = std::log(0.5) / std::log(peak);
+    const std::vector<double> ts = sample_times(dur, rng, p);
+    int n = static_cast<int>(ts.size()) - 1;
+    double expo = warp(p);
     double hf = p.hook_fraction;
 
     std::vector<Point> out;
@@ -213,6 +238,101 @@ inline std::vector<Point> segment(Vec2 a, Vec2 b, double dur, Rng& rng, const Pr
     }
     return out;
 }
+
+inline double dist(Vec2 a, Vec2 b) { return std::hypot(b.x - a.x, b.y - a.y); }
+
+// Sai de 0 com inclinação `slope`, chega no máximo a `limit` e volta a 0 em até `d`.
+inline double bump(double x, double slope, double limit, double d) {
+    double reach = d;
+    if (std::fabs(slope) * d * 4.0 > limit * 27.0) reach = limit * 27.0 / (4.0 * std::fabs(slope));
+    if (x >= reach) return 0.0;
+    double k = 1.0 - x / reach;
+    return slope * x * k * k;
+}
+
+// Curva única que passa por todos os `knots`: acelera uma vez, freia uma vez e só reduz
+// nas viradas (SPEC §3.4). Fica dentro de uma faixa de largura target_width.
+inline std::vector<Point> through(const std::vector<Vec2>& knots, double dur, Rng& rng, const Profile& p,
+                                  bool allow_hook) {
+    const size_t legs = knots.size() - 1, last = legs - 1;
+    std::vector<double> len(legs), at{0.0};  // tamanho de cada trecho e distância até cada ponto
+    std::vector<Vec2> dir(legs), vel(legs + 1);
+    for (size_t i = 0; i < legs; ++i) {
+        len[i] = dist(knots[i], knots[i + 1]);
+        dir[i] = {(knots[i + 1].x - knots[i].x) / len[i], (knots[i + 1].y - knots[i].y) / len[i]};
+        at.push_back(at.back() + len[i]);
+    }
+    const double total = at.back();
+
+    // Velocidade em cada ponto: 1 = segue reto sem frear; 0 = volta por onde veio.
+    vel[0] = dir[0];
+    vel[legs] = dir[last];
+    for (size_t i = 1; i < legs; ++i) {
+        const Vec2 a = dir[i - 1], b = dir[i];
+        double g = 0.5 * (1.0 + a.x * b.x + a.y * b.y) / (len[i - 1] + len[i]);
+        vel[i] = {g * (a.x * len[i] + b.x * len[i - 1]), g * (a.y * len[i] + b.y * len[i - 1])};
+    }
+
+    // Desvio lateral de cada trecho, limitado pelo alvo: some nos pontos de passagem.
+    std::vector<double> arc(legs), wob(legs);
+    for (size_t i = 0; i < legs; ++i) {
+        double side = rng.sign();
+        double size = rng.uniform(0.3, 1.0);
+        arc[i] = side * size * (std::min)(0.5 * p.arc_strength * len[i], p.target_width / 6.0);
+        wob[i] = (std::min)({p.wobble * len[i], p.wobble_max_px, p.target_width / 12.0});
+    }
+    Noise1D n_wob(rng), n_tx(rng), n_ty(rng);
+    double hook = 0.0;
+    if (allow_hook && rng.chance(p.hook_chance)) {
+        hook = std::clamp(hook_size(len[last], rng, p), -0.25 * p.target_width, 0.25 * p.target_width);
+    }
+
+    std::vector<double> ts = sample_times(dur, rng, p);
+    const size_t n = ts.size() - 1;
+    const double expo = warp(p), hf = p.hook_fraction;
+
+    // A amostra mais próxima de cada ponto de passagem cai exatamente nele.
+    const std::vector<double> raw = ts;
+    size_t k = 1, used = 0;
+    for (size_t j = 1; j < legs; ++j) {
+        double lo = 0.0, hi = 1.0;
+        for (int it = 0; it < 60; ++it) {
+            double mid = 0.5 * (lo + hi);
+            if (min_jerk(mid) * total < at[j]) lo = mid; else hi = mid;
+        }
+        double t = dur * std::pow(hi, 1.0 / expo);
+        while (k + 1 < n && std::fabs(raw[k + 1] - t) < std::fabs(raw[k] - t)) ++k;
+        if (k > used) { ts[k] = t; used = k; }
+    }
+
+    std::vector<Point> out;
+    out.reserve(ts.size());
+    out.push_back({knots[0].x, knots[0].y, 0.0});
+    size_t i = 0;
+    for (size_t idx = 1; idx < n; ++idx) {
+        const double t = ts[idx];
+        double s = min_jerk(std::pow(t / dur, expo));
+        while (i < last && s * total > at[i + 1]) ++i;
+        double q = (s * total - at[i]) / len[i], r = 1.0 - q;
+        const double d = len[i];
+        const Vec2 u = dir[i], v0 = vel[i], v1 = vel[i + 1];
+        double go = d * (q * q * (3.0 - 2.0 * q) + q * r * r * (v0.x * u.x + v0.y * u.y) -
+                         q * q * r * (v1.x * u.x + v1.y * u.y));
+        double off = 16.0 * q * q * r * r *
+                     (arc[i] + wob[i] * n_wob((static_cast<double>(i) + q) * p.wobble_frequency));
+        off += bump(q * d, v0.y * u.x - v0.x * u.y, p.target_width / 8.0, d);  // abertura das viradas
+        off -= bump(r * d, v1.y * u.x - v1.x * u.y, p.target_width / 8.0, d);
+        if (hook != 0.0 && i == last && q > 1.0 - hf) {
+            double z = (q - (1.0 - hf)) / hf;
+            off += hook * 4.0 * z * (1.0 - z);
+        }
+        double tf = p.tremor_px * (1.0 - std::pow(s, 8));
+        out.push_back({knots[i].x + u.x * go - u.y * off + tf * n_tx(t * 12.0),
+                       knots[i].y + u.y * go + u.x * off + tf * n_ty(t * 12.0), t});
+    }
+    out.push_back({knots[legs].x, knots[legs].y, dur});
+    return out;
+}
 }  // namespace detail
 
 inline uint64_t random_seed() {
@@ -228,7 +348,9 @@ inline void validate_profile(const Profile& p) {
                      p.overshoot_min_distance, p.hook_chance, p.hook_min_px, p.hook_max_px,
                      p.hook_fraction, p.settle_time, p.undershoot_chance, p.undershoot_min,
                      p.undershoot_max, p.end_spread, p.click_pause_min, p.click_pause_max,
-                     p.click_hold_min, p.click_hold_max, p.speed_straightness}) {
+                     p.click_hold_min, p.click_hold_max, p.speed_straightness, p.duration,
+                     p.click_gap_min, p.click_gap_max, p.scroll_step, p.scroll_tick, p.scroll_burst,
+                     p.scroll_pause, p.scroll_jitter}) {
         if (!std::isfinite(v)) throw std::invalid_argument("todo campo do perfil deve ser finito");
     }
     if (p.speed <= 0.0) throw std::invalid_argument("speed deve ser > 0");
@@ -247,8 +369,17 @@ inline void validate_profile(const Profile& p) {
     if (p.end_spread < 0.0 || p.end_spread > 1.0) {
         throw std::invalid_argument("end_spread deve estar em [0, 1]");
     }
-    if (p.click_pause_min < 0.0 || p.click_pause_max < 0.0 || p.click_hold_min < 0.0 || p.click_hold_max < 0.0) {
+    if (p.click_pause_min < 0.0 || p.click_pause_max < 0.0 || p.click_hold_min < 0.0 || p.click_hold_max < 0.0 ||
+        p.click_gap_min < 0.0 || p.click_gap_max < 0.0) {
         throw std::invalid_argument("os tempos de clique nao podem ser negativos");
+    }
+    if (p.duration < 0.0) throw std::invalid_argument("duration nao pode ser negativo (0 = calcula sozinho)");
+    if (p.scroll_step < 1.0) throw std::invalid_argument("scroll_step deve ser >= 1");
+    if (p.scroll_tick < 0.0 || p.scroll_burst < 0.0 || p.scroll_pause < 0.0) {
+        throw std::invalid_argument("scroll_tick, scroll_burst e scroll_pause nao podem ser negativos");
+    }
+    if (p.scroll_jitter < 0.0 || p.scroll_jitter >= 1.0) {
+        throw std::invalid_argument("scroll_jitter deve estar em [0, 1)");
     }
 }
 
@@ -283,17 +414,31 @@ inline Profile shape_for_speed(Profile p) {
     p.tremor_px *= slow;
     return p;
 }
+
+// Tira os pontos de passagem colados no fim: quem vale é o ponto final.
+inline void trim_near_end(std::vector<Vec2>& way, Vec2 end) {
+    while (way.size() > 1 && dist(way.back(), end) < 0.5) way.pop_back();
+}
 }  // namespace detail
 
-inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& profile, uint64_t seed) {
+// Passa por vários pontos sem parar em nenhum: points.front() é a partida e points.back(), a
+// chegada. O cursor passa em cima de cada ponto, só reduz nas viradas e fica dentro de uma faixa
+// de largura target_width.
+inline std::vector<Point> generate_path_through(const std::vector<Vec2>& points, const Profile& profile, uint64_t seed) {
     validate_profile(profile);
-    const Profile p = detail::shape_for_speed(profile);
-    if (!std::isfinite(start.x) || !std::isfinite(start.y) || !std::isfinite(end.x) || !std::isfinite(end.y)) {
-        throw std::invalid_argument("start e end devem ser finitos");
+    Profile p = profile;
+    if (points.size() < 2) throw std::invalid_argument("sao precisos pelo menos dois pontos: partida e chegada");
+    for (const Vec2& q : points) {
+        if (!std::isfinite(q.x) || !std::isfinite(q.y)) throw std::invalid_argument("todos os pontos devem ser finitos");
     }
-    double dx = end.x - start.x, dy = end.y - start.y;
-    double dist = std::hypot(dx, dy);
-    if (dist < 0.5) return {{end.x, end.y, 0.0}};
+
+    Vec2 end = points.back();
+    std::vector<Vec2> way{points.front()};  // partida + pontos de passagem, sem repetidos
+    for (size_t i = 1; i + 1 < points.size(); ++i) {
+        if (detail::dist(way.back(), points[i]) >= 0.5) way.push_back(points[i]);
+    }
+    detail::trim_near_end(way, end);
+    if (detail::dist(way.back(), end) < 0.5) return {{end.x, end.y, 0.0}};
     Rng rng(seed);
 
     if (p.end_spread > 0.0) {
@@ -303,16 +448,44 @@ inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& pro
         for (int i = 0; i < 3; ++i) oy += rng.uniform(-1.0, 1.0);
         end.x += r * ox / 3.0;
         end.y += r * oy / 3.0;
-        dx = end.x - start.x; dy = end.y - start.y;
-        dist = std::hypot(dx, dy);
-        if (dist < 0.5) return {{end.x, end.y, 0.0}};
+        detail::trim_near_end(way, end);
+        if (detail::dist(way.back(), end) < 0.5) return {{end.x, end.y, 0.0}};
     }
-    double ux = dx / dist, uy = dy / dist;
+    const double dist = detail::dist(way.back(), end);  // último trecho: é dele que saem o erro e a correção
+    const double ux = (end.x - way.back().x) / dist, uy = (end.y - way.back().y) / dist;
 
-    double duration = p.fitts_a + p.fitts_b * std::log2(dist / p.target_width + 1.0);
-    duration *= 1.0 + rng.uniform(-p.duration_jitter, p.duration_jitter);
-    duration /= p.speed;
-    duration = (std::min)(p.max_duration, (std::max)(p.min_duration, duration));
+    // Lei de Fitts no comprimento todo, mais um custo por virada (0 = reto, 1 = meia-volta).
+    std::vector<Vec2> knots = way;
+    knots.push_back(end);
+    double length = 0.0, turns = 0.0, bits = 0.0;
+    for (size_t i = 1; i < knots.size(); ++i) {
+        double d1 = detail::dist(knots[i - 1], knots[i]);
+        length += d1;
+        if (i > 1) {
+            const Vec2 a = knots[i - 2], b = knots[i - 1], c = knots[i];
+            double d0 = detail::dist(a, b);
+            double turn = 0.5 * (1.0 - ((b.x - a.x) * (c.x - b.x) + (b.y - a.y) * (c.y - b.y)) / (d0 * d1));
+            turns += turn;
+            bits += turn * std::log2((std::min)(d0, d1) / p.target_width + 1.0);
+        }
+    }
+    bits += std::log2(length / p.target_width + 1.0);
+    double longest = p.max_duration * (1.0 + turns);
+    const double nominal = p.fitts_a + p.fitts_b * bits;
+    if (p.duration > 0.0) {  // o tempo pedido diz a velocidade, e ela dá o formato
+        p.speed = (std::min)(longest, (std::max)(p.min_duration, nominal)) / p.duration;
+    }
+    p = detail::shape_for_speed(p);
+
+    double total = nominal * (1.0 + rng.uniform(-p.duration_jitter, p.duration_jitter)) / p.speed;
+    total = (std::min)(longest, (std::max)(p.min_duration, total));
+    if (p.duration > 0.0) total = p.duration;
+
+    auto travel = [&](Vec2 aim, double dur, bool allow_hook) {
+        if (way.size() == 1) return detail::segment(way[0], aim, dur, rng, p, allow_hook, 1.0, 0.0);
+        knots.back() = aim;
+        return detail::through(knots, dur, rng, p, allow_hook);
+    };
 
     // Sub-movimento principal erra um pouco (passa ou para antes) e um curto corrige.
     double amt = 0.0;
@@ -325,14 +498,23 @@ inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& pro
     if (amt != 0.0) {
         double w = amt > 0.0 ? 0.5 : 0.25;  // quem para antes erra mais na distância que na direção
         double side = rng.uniform(-w, w) * amt;
+        if (way.size() > 1) {  // com pontos de passagem, não sai da faixa do alvo
+            side = std::clamp(side, -0.25 * p.target_width, 0.25 * p.target_width);
+        }
         Vec2 aim{end.x + ux * amt - uy * side, end.y + uy * amt + ux * side};
-        pts = detail::segment(start, aim, duration * 0.85, rng, p, false, 1.0, 0.0);
-        double corr_dur = (std::min)(duration * 0.15 + 0.06 / p.speed, p.max_duration - duration * 0.85);
-        double lap = (std::min)(corr_dur, duration * 0.85) * 0.5;  // a correção começa antes de o 1º terminar
+        double extra = 0.06 / p.speed;
+        if (p.duration > 0.0) {  // a correção sai de dentro do tempo pedido
+            total -= (std::min)(extra, 0.25 * p.duration);
+            longest = extra = p.duration;
+        }
+        const double main_dur = total * 0.85;
+        double corr_dur = (std::min)(total * 0.15 + extra, longest - main_dur);
+        pts = travel(aim, main_dur, false);
+        double lap = (std::min)(corr_dur, main_dur) * 0.5;  // a correção começa antes de o 1º terminar
         auto corr = detail::segment(aim, end, corr_dur + lap, rng, p, true, 0.3, pts.back().t - lap);
         pts = detail::blend(pts, corr, 0.5 / p.sample_rate);
     } else {
-        pts = detail::segment(start, end, duration, rng, p, true, 1.0, 0.0);
+        pts = travel(end, total, true);
     }
 
     if (p.settle_time > 0.0) {
@@ -348,6 +530,14 @@ inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& pro
     return pts;
 }
 
+inline std::vector<Point> generate_path_through(const std::vector<Vec2>& points, const Profile& p = {}) {
+    return generate_path_through(points, p, random_seed());
+}
+
+inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p, uint64_t seed) {
+    return generate_path_through({start, end}, p, seed);
+}
+
 inline std::vector<Point> generate_path(Vec2 start, Vec2 end, const Profile& p = {}) {
     return generate_path(start, end, p, random_seed());
 }
@@ -358,6 +548,49 @@ inline std::vector<Point> generate_path(Vec2 start, Vec2 end, Profile p, uint64_
     p.target_width = (std::max)(1.0, target_width);
     p.speed = speed;
     return generate_path(start, end, p, seed);
+}
+
+// Divide uma rolagem em toques da rodinha, como um dedo faz. amount: 120 = um "clique" da
+// rodinha; positivo sobe, negativo desce. A soma é exata.
+inline std::vector<ScrollStep> generate_scroll(int amount, const Profile& p, uint64_t seed) {
+    validate_profile(p);
+    Rng rng(seed);
+    const int sign = amount > 0 ? 1 : -1;
+    long long left = std::llabs(static_cast<long long>(amount));
+    const long long step = std::llround(p.scroll_step);
+    const double jit = p.scroll_jitter;
+    std::vector<ScrollStep> out;
+    double t = 0.0;
+    long long pos = 0, size = 0;  // posição dentro da sequência atual e tamanho dela
+    while (left > 0) {
+        if (pos == size) {
+            if (!out.empty()) t += p.scroll_pause * (1.0 + rng.uniform(-jit, jit)) / p.speed;
+            size = (std::max)(1LL, std::llround(p.scroll_burst * (1.0 + rng.uniform(-jit, jit))));
+            pos = 0;
+        } else {  // o dedo é mais rápido no meio da sequência que nas pontas
+            double z = 2.0 * static_cast<double>(pos) / static_cast<double>(size) - 1.0;
+            t += p.scroll_tick * (1.0 + 0.6 * z * z) * (1.0 + rng.uniform(-jit, jit)) / p.speed;
+        }
+        out.push_back({sign * static_cast<int>((std::min)(step, left)), t});
+        left -= step;
+        ++pos;
+    }
+    if (p.duration > 0.0 && t > 0.0) for (ScrollStep& s : out) s.t = s.t * p.duration / t;
+    return out;
+}
+
+// Sorteia um pixel dentro da caixa, mais perto do meio que das bordas.
+inline Vec2 point_in_box(double left, double top, double width, double height, uint64_t seed) {
+    if (!std::isfinite(left) || !std::isfinite(top) || !std::isfinite(width) || !std::isfinite(height) ||
+        width <= 0.0 || height <= 0.0) {
+        throw std::invalid_argument("caixa invalida: width e height devem ser > 0");
+    }
+    Rng rng(seed);
+    double ox = 0.0, oy = 0.0;
+    for (int i = 0; i < 3; ++i) ox += rng.uniform(-1.0, 1.0);
+    for (int i = 0; i < 3; ++i) oy += rng.uniform(-1.0, 1.0);
+    return {(std::max)(std::ceil(left), std::floor(left + width * (0.5 + 0.15 * ox))),
+            (std::max)(std::ceil(top), std::floor(top + height * (0.5 + 0.15 * oy)))};
 }
 
 struct Delta { int dx, dy; double t; };
@@ -590,36 +823,55 @@ inline void precise_sleep_until(std::chrono::steady_clock::time_point due) {
     }
 }
 
-inline void precise_sleep(double seconds) {
+// Lançada quando Mouse::stop() interrompe a ação em andamento.
+struct MovementStopped : std::runtime_error {
+    MovementStopped() : std::runtime_error("movimento interrompido por stop()") {}
+};
+using StopFn = std::function<bool()>;
+
+// Espera até `due`; se stopped() virar true no meio, lança MovementStopped.
+inline void wait_until(std::chrono::steady_clock::time_point due, const StopFn& stopped = {}) {
+    using clock = std::chrono::steady_clock;
+    const auto slice = std::chrono::milliseconds(30);
+    while (stopped) {
+        if (stopped()) throw MovementStopped();
+        auto now = clock::now();
+        if (due - now <= slice) break;
+        precise_sleep_until(now + slice);
+    }
+    precise_sleep_until(due);
+}
+
+inline void precise_sleep(double seconds, const StopFn& stopped = {}) {
     if (seconds <= 0.0) return;
     using clock = std::chrono::steady_clock;
-    precise_sleep_until(
-        clock::now() + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(seconds)));
+    wait_until(clock::now() + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(seconds)),
+               stopped);
 }
 
 // ---------------------------------------------------------------- Playback
 using MoveFn = std::function<void(int x, int y)>;
 
-// Reproduz a trajetória em tempo real chamando `move` (bloqueante).
-inline void play(const std::vector<Point>& path, const MoveFn& move) {
+// Reproduz a trajetória em tempo real chamando `move` (bloqueante). `stopped` é consultada a
+// cada ponto; true interrompe com MovementStopped.
+inline void play(const std::vector<Point>& path, const MoveFn& move, const StopFn& stopped = {}) {
     using clock = std::chrono::steady_clock;
     auto t0 = clock::now();
     int lx = INT32_MIN, ly = INT32_MIN;
     for (const auto& pt : path) {
         auto due = t0 + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(pt.t));
-        precise_sleep_until(due);
+        wait_until(due, stopped);
         int x = static_cast<int>(std::lround(pt.x)), y = static_cast<int>(std::lround(pt.y));
         if (x != lx || y != ly) { move(x, y); lx = x; ly = y; }
     }
 }
 
 // Reproduz em tempo real enviando deslocamentos relativos via `move_rel` (bloqueante).
-inline void play_relative(const std::vector<Point>& path, const MoveFn& move_rel) {
+inline void play_relative(const std::vector<Point>& path, const MoveFn& move_rel, const StopFn& stopped = {}) {
     using clock = std::chrono::steady_clock;
     auto t0 = clock::now();
     for (const auto& d : to_deltas(path)) {
-        precise_sleep_until(
-            t0 + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(d.t)));
+        wait_until(t0 + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(d.t)), stopped);
         move_rel(d.dx, d.dy);
     }
 }
@@ -678,8 +930,8 @@ public:
     void drag_to(int x, int y, const Profile& style, Button b = Button::left) {
         Scoped s(*this, style); drag_to(x, y, 0, 1.0, b);
     }
-    void click(int x, int y, const Profile& style, Button b = Button::left) {
-        Scoped s(*this, style); click(x, y, 0, 1.0, b);
+    void click(int x, int y, const Profile& style, Button b = Button::left, int clicks = 1) {
+        Scoped s(*this, style); click(x, y, 0, 1.0, b, clicks);
     }
     // Movimento relativo (ex.: alvo localizado a partir do centro do FOV).
     void move_by(int dx, int dy, double target_width = 0, double speed = 1.0) {
@@ -687,24 +939,111 @@ public:
         if (!relative_) { Vec2 o = position(); for (auto& p : path) { p.x += o.x; p.y += o.y; } }
         run(path);
     }
+    // Passa por todos os pontos sem parar em nenhum e termina no último.
+    void move_through(const std::vector<Vec2>& points, double target_width = 0, double speed = 1.0) {
+        if (points.empty()) throw std::invalid_argument("passe pelo menos um ponto");
+        std::vector<Vec2> all{position()};
+        all.insert(all.end(), points.begin(), points.end());
+        run(generate_path_through(all, tuned(target_width, speed), random_seed()));
+    }
+    void move_through(const std::vector<Vec2>& points, const Profile& style) {
+        Scoped s(*this, style); move_through(points);
+    }
+
+    // Aperta ao construir e solta ao destruir, inclusive se algo lançar exceção no meio.
+    class Held {
+    public:
+        explicit Held(Button b) : b_(b) { press(b); }
+        ~Held() { release(b_); }
+        Held(const Held&) = delete;
+        Held& operator=(const Held&) = delete;
+    private:
+        Button b_;
+    };
+    // Botão apertado até o objeto sair de escopo:
+    //   { auto botao = mouse.hold(); mouse.move_through({{300, 200}, {420, 260}}); }
+    [[nodiscard]] Held hold(Button b = Button::left) { return Held(b); }
+    // Aperta e deixa apertado. Prefira hold(), que solta sozinho.
+    static void press(Button b = Button::left) {
+        send(b == Button::left ? MOUSEEVENTF_LEFTDOWN
+           : b == Button::right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_MIDDLEDOWN);
+    }
+    static void release(Button b = Button::left) {
+        send(b == Button::left ? MOUSEEVENTF_LEFTUP
+           : b == Button::right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_MIDDLEUP);
+    }
+
     // Arrasta da posição atual até (x, y) com o botão pressionado.
     void drag_to(int x, int y, double target_width = 0, double speed = 1.0, Button b = Button::left) {
         // Gera antes de apertar: parâmetro inválido lança exceção sem deixar o botão preso.
         auto path = generate_path(position(), {double(x), double(y)}, tuned(target_width, speed), random_seed());
+        Action action(running_);
         Held held(b);
         wait(style().click_hold_min, style().click_hold_max);
         run(path);
         wait(style().click_pause_min, style().click_pause_max);
     }
-    void click(int x, int y, double target_width = 0, double speed = 1.0, Button b = Button::left) {
+    // clicks: 2 = clique duplo, 3 = triplo.
+    void click(int x, int y, double target_width = 0, double speed = 1.0, Button b = Button::left, int clicks = 1) {
+        check_clicks(clicks);
+        Action action(running_);
         move_to(x, y, target_width, speed);
         wait(style().click_pause_min, style().click_pause_max);
-        click(b);
+        click(b, clicks);
     }
     // Clica onde o cursor já está.
-    void click(Button b = Button::left) {
-        Held held(b);
-        wait(style().click_hold_min, style().click_hold_max);
+    void click(Button b = Button::left, int clicks = 1) {
+        check_clicks(clicks);
+        Action action(running_);
+        for (int n = 0; n < clicks; ++n) {
+            if (n > 0) wait(style().click_gap_min, style().click_gap_max);
+            Held held(b);
+            wait(style().click_hold_min, style().click_hold_max);
+        }
+    }
+    void double_click(int x, int y, double target_width = 0, double speed = 1.0, Button b = Button::left) {
+        click(x, y, target_width, speed, b, 2);
+    }
+    void double_click(int x, int y, const Profile& style, Button b = Button::left) { click(x, y, style, b, 2); }
+    void double_click(Button b = Button::left) { click(b, 2); }
+
+    // Clica num elemento a partir da caixa dele. O ponto varia a cada clique, sempre dentro da
+    // caixa, e o cuidado na chegada sai do tamanho dela.
+    void click_box(double left, double top, double width, double height, Button b = Button::left, int clicks = 1) {
+        Vec2 at = point_in_box(left, top, width, height, timing_.next_u64());
+        Profile p = style();
+        p.target_width = (std::max)(1.0, (std::min)(width, height));
+        p.end_spread = 0.0;
+        click(static_cast<int>(at.x), static_cast<int>(at.y), p, b, clicks);
+    }
+    void click_box(double left, double top, double width, double height, const Profile& style,
+                   Button b = Button::left, int clicks = 1) {
+        Scoped s(*this, style); click_box(left, top, width, height, b, clicks);
+    }
+
+    // Rola onde o cursor está: positivo sobe, negativo desce; 120 = um "clique" da rodinha.
+    // Com horizontal=true, positivo vai para a direita.
+    void scroll(int amount, bool horizontal = false) {
+        using clock = std::chrono::steady_clock;
+        auto steps = generate_scroll(amount, style(), timing_.next_u64());
+        Action action(running_);
+        auto t0 = clock::now();
+        for (const ScrollStep& s : steps) {
+            wait_until(t0 + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(s.t)), stopped());
+            send(horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL, static_cast<DWORD>(s.amount));
+        }
+    }
+    void scroll(int amount, const Profile& style, bool horizontal = false) {
+        Scoped s(*this, style); scroll(amount, horizontal);
+    }
+
+    // Interrompe a ação em andamento; chame de outra thread. Quem chamou move_to, click,
+    // drag_to, scroll... recebe MovementStopped: o clique que viria depois não acontece e o
+    // botão é solto. Devolve false, sem efeito, se não houver nada em andamento.
+    bool stop() {
+        if (running_.busy == 0) return false;
+        running_.stop = true;
+        return true;
     }
 
     Tracker tracker(double target_width = 0, double speed = 1.0, double lead = 1.0) const {
@@ -775,38 +1114,46 @@ private:
     std::optional<Profile> block_;  // estilo do bloco using_profile mais interno
     Rng timing_{random_seed()};     // tempos de clique
 
+    // Ação em andamento, que stop() pode interromper. Uma cópia de Mouse começa parada.
+    struct Running {
+        std::atomic<int> busy{0};
+        std::atomic<bool> stop{false};
+        Running() = default;
+        Running(const Running&) {}
+        Running& operator=(const Running&) { return *this; }
+    };
+    struct Action {
+        explicit Action(Running& r) : r_(r) { if (r_.busy == 0) r_.stop = false; ++r_.busy; }
+        ~Action() { --r_.busy; }
+        Action(const Action&) = delete;
+        Action& operator=(const Action&) = delete;
+        Running& r_;
+    };
+    mutable Running running_;
+
     const Profile& style() const { return block_ ? *block_ : profile_; }
-    void wait(double min_s, double max_s) { precise_sleep(timing_.uniform(min_s, max_s)); }
+    StopFn stopped() const { return [this] { return running_.stop.load(); }; }
+    void wait(double min_s, double max_s) { precise_sleep(timing_.uniform(min_s, max_s), stopped()); }
+    static void check_clicks(int clicks) { if (clicks < 1) throw std::invalid_argument("clicks deve ser >= 1"); }
     Profile tuned(double w, double speed) const {
         Profile p = style();
         if (w > 0) p.target_width = (std::max)(1.0, w);
         p.speed *= speed;
+        if (p.duration > 0.0 && speed > 0.0) p.duration /= speed;  // acelera também o tempo fixado no estilo
         return p;
     }
     void run(const std::vector<Point>& path) const {
-        if (relative_) play_relative(path, [](int dx, int dy) { send_rel(dx, dy); });
-        else play(path, [](int x, int y) { SetCursorPos(x, y); });
+        Action action(running_);
+        if (relative_) play_relative(path, [](int dx, int dy) { send_rel(dx, dy); }, stopped());
+        else play(path, [](int x, int y) { SetCursorPos(x, y); }, stopped());
     }
     static void send_rel(int dx, int dy) {
         INPUT in{}; in.type = INPUT_MOUSE; in.mi.dx = dx; in.mi.dy = dy;
         in.mi.dwFlags = MOUSEEVENTF_MOVE; SendInput(1, &in, sizeof(INPUT));
     }
-    // Aperta ao construir e solta ao destruir, inclusive se algo lançar exceção no meio.
-    struct Held {
-        explicit Held(Button b) : b_(b) {
-            button(b == Button::left ? MOUSEEVENTF_LEFTDOWN
-                 : b == Button::right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_MIDDLEDOWN);
-        }
-        ~Held() {
-            button(b_ == Button::left ? MOUSEEVENTF_LEFTUP
-                 : b_ == Button::right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_MIDDLEUP);
-        }
-        Held(const Held&) = delete;
-        Held& operator=(const Held&) = delete;
-        Button b_;
-    };
-    static void button(DWORD flag) {
-        INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = flag; SendInput(1, &in, sizeof(INPUT));
+    static void send(DWORD flag, DWORD data = 0) {
+        INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = flag; in.mi.mouseData = data;
+        SendInput(1, &in, sizeof(INPUT));
     }
 };
 }  // namespace mousenoise
