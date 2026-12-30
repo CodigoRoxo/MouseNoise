@@ -7,7 +7,7 @@ import sys
 import threading
 import time
 from contextlib import contextmanager, nullcontext
-from typing import Callable, Iterable, Iterator, Optional, Protocol, Sequence
+from typing import Callable, Iterable, Iterator, Mapping, Optional, Protocol, Sequence
 
 from .noise import Rng
 from .path import (Point, Tracker, _validate_profile, generate_path, generate_path_through, generate_scroll,
@@ -193,26 +193,26 @@ class CallbackBackend:
 
     def move(self, x, y):
         self._last = (x, y)
-        self._move(x, y)
+        return self._move(x, y)
 
     def move_relative(self, dx, dy):
         if self._move_rel is None:
             raise NotImplementedError("passe move_relative= para usar o modo relativo")
         self._last = (self._last[0] + dx, self._last[1] + dy)
-        self._move_rel(dx, dy)
+        return self._move_rel(dx, dy)
 
     def press(self, button="left"):
         if self._press:
-            self._press(button)
+            return self._press(button)
 
     def release(self, button="left"):
         if self._release:
-            self._release(button)
+            return self._release(button)
 
     def scroll(self, dx, dy):
         if self._scroll is None:
             raise NotImplementedError("passe scroll= para poder rolar a página")
-        self._scroll(dx, dy)
+        return self._scroll(dx, dy)
 
 
 def default_backend() -> Backend:
@@ -502,13 +502,20 @@ class Mouse:
         """O mesmo que ``click(x, y, clicks=2)``."""
         self.click(x, y, button, 2, **kw)
 
-    def click_box(self, left: float, top: float, width: float, height: float, button: str = "left",
-                  clicks: int = 1, **kw) -> None:
-        """Clica num elemento a partir da caixa dele (canto e tamanho).
+    def click_box(self, left, top: Optional[float] = None, width: Optional[float] = None,
+                  height: Optional[float] = None, button: str = "left", clicks: int = 1, **kw) -> None:
+        """Clica num elemento a partir da caixa dele: ``left, top, width, height`` ou a caixa
+        inteira, como o ``bounding_box()`` do Playwright e o ``locateOnScreen()`` do pyautogui.
 
         O ponto varia a cada clique, sempre dentro da caixa, e o cuidado na chegada sai
-        do tamanho dela. ``mouse.click_box(*pyautogui.locateOnScreen("ok.png"))``
+        do tamanho dela.
         """
+        if top is None and width is None and height is None:
+            if left is None:
+                raise ValueError("caixa vazia: o elemento não foi encontrado ou não está visível")
+            if isinstance(left, Mapping):
+                left = [left[k] for k in ("x", "y", "width", "height")]
+            left, top, width, height = left
         x, y = point_in_box(left, top, width, height, self._timing.next_u64())
         self.click(x, y, button, clicks, **{"target_width": min(width, height), "end_spread": 0.0, **kw})
 

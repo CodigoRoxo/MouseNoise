@@ -1,13 +1,13 @@
 [build-system]
-requires = ["setuptools>=68"]
-build-backend = "setuptools.build_meta"
+requires = ["hatchling>=1.27"]
+build-backend = "hatchling.build"
 
 [project]
 name = "mousenoise"
-version = "0.5.0"
+version = "0.6.0"
 description = "Humanized mouse movement: natural curves, organic noise and human timing. Zero dependencies."
 readme = "README.md"
-license = {text = "MIT"}
+license = "MIT"
 requires-python = ">=3.8"
 dependencies = []
 authors = [{name = "Código Roxo"}]
@@ -27,12 +27,16 @@ Homepage = "https://github.com/CodigoRoxo/MouseNoise"
 Changelog = "https://github.com/CodigoRoxo/MouseNoise/blob/main/CHANGELOG.md"
 Issues = "https://github.com/CodigoRoxo/MouseNoise/issues"
 
+[project.scripts]
+mousenoise = "mousenoise.__main__:main"
+
 [project.optional-dependencies]
 pynput = ["pynput"]
 pyautogui = ["pyautogui"]
 
-[tool.setuptools]
-packages = ["mousenoise"]
+# Versão de metadados aceita há mais tempo pelo PyPI e pelo pip.
+[tool.hatch.build.targets.wheel]
+core-metadata-version = "2.4"
 
-[tool.setuptools.package-data]
-mousenoise = ["py.typed"]
+[tool.hatch.build.targets.sdist]
+core-metadata-version = "2.4"

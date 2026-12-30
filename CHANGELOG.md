@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0] - 2026-12-30
+
+- **`AsyncMouse`**: os mesmos métodos com `await`. Cancelar a tarefa interrompe o movimento e solta o botão.
+- **Navegador sem configuração**: `playwright_mouse(page)`, `async_playwright_mouse(page)` e `selenium_mouse(driver)`, com clique duplo e rolagem funcionando.
+- **`click_box` aceita a caixa inteira**: `mouse.click_box(locator.bounding_box())` ou o `locateOnScreen()` do pyautogui.
+- **Pré-visualização**: `python -m mousenoise --profile precise --open` desenha o movimento sem mexer no mouse.
+- **`Mouse` em C++ em qualquer sistema**, com um `Backend` seu. No Windows, nada muda para quem já usa, a não ser `press()` e `release()`, que deixaram de ser `static`.
+- Publicação automática no PyPI ao criar uma release (`publish.yml`).
+
 ## [0.5.0] - 2026-12-30
 
 Tudo em Python e C++. As trajetórias de `move_to` com a mesma seed não mudaram.

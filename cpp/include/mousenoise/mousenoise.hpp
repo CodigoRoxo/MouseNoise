@@ -5,8 +5,8 @@
 //   auto path = mousenoise::generate_path({100, 300}, {900, 250}, mousenoise::profiles::natural(), 42);
 //   for (auto& p : path) { /* espere até p.t e mova para (p.x, p.y) */ }
 //
-// Para mover o mouse de verdade: mousenoise::Mouse (Windows nativo) ou
-// mousenoise::play(path, callback) com qualquer API (X11, SDL, engine...).
+// Para mover o mouse de verdade: mousenoise::Mouse (pronto no Windows; em outros sistemas e
+// engines, com as suas funções num mousenoise::Backend).
 #pragma once
 
 #include <algorithm>
@@ -21,6 +21,7 @@
 #include <random>
 #include <stdexcept>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace mousenoise {
@@ -876,10 +877,23 @@ inline void play_relative(const std::vector<Point>& path, const MoveFn& move_rel
     }
 }
 
+// ---------------------------------------------------------------- Backend
+enum class Button { left, right, middle };
+
+// Como o Mouse mexe no cursor. No Windows já vem pronto (win32_backend); em outros sistemas,
+// engines e bibliotecas, preencha com as suas funções. Só `move` (ou `move_relative`, no modo
+// relativo) é obrigatória; sem `position`, vale o último ponto enviado, a partir de (0, 0).
+struct Backend {
+    std::function<void(int x, int y)> move;
+    std::function<Vec2()> position;
+    std::function<void(Button)> press, release;
+    std::function<void(int dx, int dy)> scroll;  // dy > 0 sobe, dx > 0 vai para a direita; 120 = um "clique"
+    std::function<void(int dx, int dy)> move_relative;
+};
 }  // namespace mousenoise
 
-// ---------------------------------------------------------------- Windows backend
 #if defined(_WIN32) && !defined(MOUSENOISE_NO_WIN32)
+#define MOUSENOISE_HAS_WIN32 1
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -892,14 +906,60 @@ inline void play_relative(const std::vector<Point>& path, const MoveFn& move_rel
 #endif
 
 namespace mousenoise {
-enum class Button { left, right, middle };
+namespace detail {
+inline void send_input(DWORD flag, int dx = 0, int dy = 0, DWORD data = 0) {
+    INPUT in{};
+    in.type = INPUT_MOUSE;
+    in.mi.dx = dx;
+    in.mi.dy = dy;
+    in.mi.mouseData = data;
+    in.mi.dwFlags = flag;
+    SendInput(1, &in, sizeof(INPUT));
+}
+}  // namespace detail
 
+// Mouse do Windows (SetCursorPos e SendInput).
+inline Backend win32_backend() {
+    SetProcessDPIAware();
+    Backend b;
+    b.move = [](int x, int y) { SetCursorPos(x, y); };
+    b.position = [] { POINT p; GetCursorPos(&p); return Vec2{double(p.x), double(p.y)}; };
+    b.press = [](Button k) {
+        detail::send_input(k == Button::left ? MOUSEEVENTF_LEFTDOWN
+                         : k == Button::right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_MIDDLEDOWN);
+    };
+    b.release = [](Button k) {
+        detail::send_input(k == Button::left ? MOUSEEVENTF_LEFTUP
+                         : k == Button::right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_MIDDLEUP);
+    };
+    b.scroll = [](int dx, int dy) {
+        if (dy != 0) detail::send_input(MOUSEEVENTF_WHEEL, 0, 0, static_cast<DWORD>(dy));
+        if (dx != 0) detail::send_input(MOUSEEVENTF_HWHEEL, 0, 0, static_cast<DWORD>(dx));
+    };
+    b.move_relative = [](int dx, int dy) { detail::send_input(MOUSEEVENTF_MOVE, dx, dy); };
+    return b;
+}
+}  // namespace mousenoise
+#endif
+
+// ---------------------------------------------------------------- Mouse
+namespace mousenoise {
 class Mouse {
 public:
+#ifdef MOUSENOISE_HAS_WIN32
     // relative=true envia deslocamentos (SendInput MOUSEEVENTF_MOVE) em vez de
     // SetCursorPos — necessário em jogos com raw input, RDP e VMs.
-    explicit Mouse(Profile profile = {}, bool relative = false)
-        : profile_(profile), relative_(relative) { validate_profile(profile); SetProcessDPIAware(); }
+    explicit Mouse(Profile profile = {}, bool relative = false) : Mouse(win32_backend(), profile, relative) {}
+#endif
+    // Qualquer sistema: você diz como mover, clicar e rolar.
+    //   Backend b; b.move = [](int x, int y) { SDL_WarpMouseGlobal(x, y); }; Mouse mouse(b);
+    explicit Mouse(Backend backend, Profile profile = {}, bool relative = false)
+        : profile_(profile), relative_(relative), backend_(std::move(backend)) {
+        validate_profile(profile);
+        if (relative ? !backend_.move_relative : !backend_.move) {
+            throw std::invalid_argument(relative ? "falta Backend::move_relative" : "falta Backend::move");
+        }
+    }
 
     // Troca o estilo base; vale a partir do próximo movimento.
     void set_profile(const Profile& p) { validate_profile(p); profile_ = p; }
@@ -918,7 +978,7 @@ public:
     };
     [[nodiscard]] Scoped using_profile(const Profile& p) { return Scoped(*this, p); }
 
-    Vec2 position() const { POINT p; GetCursorPos(&p); return {double(p.x), double(p.y)}; }
+    Vec2 position() const { return backend_.position ? backend_.position() : last_; }
 
     // target_width: tamanho do elemento-alvo em px (<= 0 usa o do perfil).
     void move_to(int x, int y, double target_width = 0, double speed = 1.0) {
@@ -953,32 +1013,27 @@ public:
     // Aperta ao construir e solta ao destruir, inclusive se algo lançar exceção no meio.
     class Held {
     public:
-        explicit Held(Button b) : b_(b) { press(b); }
-        ~Held() { release(b_); }
+        Held(const Mouse& m, Button b) : m_(m), b_(b) { m_.press(b); }
+        ~Held() { m_.release(b_); }
         Held(const Held&) = delete;
         Held& operator=(const Held&) = delete;
     private:
+        const Mouse& m_;
         Button b_;
     };
     // Botão apertado até o objeto sair de escopo:
     //   { auto botao = mouse.hold(); mouse.move_through({{300, 200}, {420, 260}}); }
-    [[nodiscard]] Held hold(Button b = Button::left) { return Held(b); }
+    [[nodiscard]] Held hold(Button b = Button::left) { return Held(*this, b); }
     // Aperta e deixa apertado. Prefira hold(), que solta sozinho.
-    static void press(Button b = Button::left) {
-        send(b == Button::left ? MOUSEEVENTF_LEFTDOWN
-           : b == Button::right ? MOUSEEVENTF_RIGHTDOWN : MOUSEEVENTF_MIDDLEDOWN);
-    }
-    static void release(Button b = Button::left) {
-        send(b == Button::left ? MOUSEEVENTF_LEFTUP
-           : b == Button::right ? MOUSEEVENTF_RIGHTUP : MOUSEEVENTF_MIDDLEUP);
-    }
+    void press(Button b = Button::left) const { if (backend_.press) backend_.press(b); }
+    void release(Button b = Button::left) const { if (backend_.release) backend_.release(b); }
 
     // Arrasta da posição atual até (x, y) com o botão pressionado.
     void drag_to(int x, int y, double target_width = 0, double speed = 1.0, Button b = Button::left) {
         // Gera antes de apertar: parâmetro inválido lança exceção sem deixar o botão preso.
         auto path = generate_path(position(), {double(x), double(y)}, tuned(target_width, speed), random_seed());
         Action action(running_);
-        Held held(b);
+        Held held(*this, b);
         wait(style().click_hold_min, style().click_hold_max);
         run(path);
         wait(style().click_pause_min, style().click_pause_max);
@@ -997,7 +1052,7 @@ public:
         Action action(running_);
         for (int n = 0; n < clicks; ++n) {
             if (n > 0) wait(style().click_gap_min, style().click_gap_max);
-            Held held(b);
+            Held held(*this, b);
             wait(style().click_hold_min, style().click_hold_max);
         }
     }
@@ -1025,12 +1080,13 @@ public:
     // Com horizontal=true, positivo vai para a direita.
     void scroll(int amount, bool horizontal = false) {
         using clock = std::chrono::steady_clock;
+        if (!backend_.scroll) throw std::logic_error("falta Backend::scroll");
         auto steps = generate_scroll(amount, style(), timing_.next_u64());
         Action action(running_);
         auto t0 = clock::now();
         for (const ScrollStep& s : steps) {
             wait_until(t0 + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(s.t)), stopped());
-            send(horizontal ? MOUSEEVENTF_HWHEEL : MOUSEEVENTF_WHEEL, static_cast<DWORD>(s.amount));
+            if (horizontal) backend_.scroll(s.amount, 0); else backend_.scroll(0, s.amount);
         }
     }
     void scroll(int amount, const Profile& style, bool horizontal = false) {
@@ -1072,7 +1128,7 @@ public:
             } else {
                 Point pt = tr.step(*target, dt);
                 int x = static_cast<int>(std::lround(pt.x)), y = static_cast<int>(std::lround(pt.y));
-                if (x != lx || y != ly) { SetCursorPos(x, y); lx = x; ly = y; }
+                if (x != lx || y != ly) { send_abs(x, y); lx = x; ly = y; }
             }
             auto due = now + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(dt_nom));
             std::this_thread::sleep_until(due);
@@ -1101,7 +1157,7 @@ public:
             } else {
                 Point pt = tr.step({tr.x + offset->x, tr.y + offset->y}, dt);
                 int x = static_cast<int>(std::lround(o.x + pt.x)), y = static_cast<int>(std::lround(o.y + pt.y));
-                if (x != lx || y != ly) { SetCursorPos(x, y); lx = x; ly = y; }
+                if (x != lx || y != ly) { send_abs(x, y); lx = x; ly = y; }
             }
             auto due = now + std::chrono::duration_cast<clock::duration>(std::chrono::duration<double>(dt_nom));
             std::this_thread::sleep_until(due);
@@ -1111,6 +1167,8 @@ public:
 
 private:
     bool relative_;
+    Backend backend_;
+    mutable Vec2 last_{0.0, 0.0};  // último ponto enviado, para backends sem `position`
     std::optional<Profile> block_;  // estilo do bloco using_profile mais interno
     Rng timing_{random_seed()};     // tempos de clique
 
@@ -1144,17 +1202,17 @@ private:
     }
     void run(const std::vector<Point>& path) const {
         Action action(running_);
-        if (relative_) play_relative(path, [](int dx, int dy) { send_rel(dx, dy); }, stopped());
-        else play(path, [](int x, int y) { SetCursorPos(x, y); }, stopped());
+        if (relative_) play_relative(path, [this](int dx, int dy) { send_rel(dx, dy); }, stopped());
+        else play(path, [this](int x, int y) { send_abs(x, y); }, stopped());
     }
-    static void send_rel(int dx, int dy) {
-        INPUT in{}; in.type = INPUT_MOUSE; in.mi.dx = dx; in.mi.dy = dy;
-        in.mi.dwFlags = MOUSEEVENTF_MOVE; SendInput(1, &in, sizeof(INPUT));
+    void send_abs(int x, int y) const {
+        last_ = {double(x), double(y)};
+        backend_.move(x, y);
     }
-    static void send(DWORD flag, DWORD data = 0) {
-        INPUT in{}; in.type = INPUT_MOUSE; in.mi.dwFlags = flag; in.mi.mouseData = data;
-        SendInput(1, &in, sizeof(INPUT));
+    void send_rel(int dx, int dy) const {
+        last_.x += dx;
+        last_.y += dy;
+        backend_.move_relative(dx, dy);
     }
 };
 }  // namespace mousenoise
-#endif

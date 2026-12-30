@@ -62,7 +62,8 @@ pip install "https://github.com/CodigoRoxo/MouseNoise/archive/refs/heads/main.zi
 | Windows | Nada. |
 | macOS | `pip install pynput` e liberar o terminal em *Ajustes → Privacidade e Segurança → Acessibilidade*. |
 | Linux (X11) | `pip install pynput`. No Wayland, o sistema costuma bloquear programas que movem o cursor. |
-| Navegador, engine ou outra API | Nada: ligue suas próprias funções com o [`CallbackBackend`](#navegador-playwright). |
+| Navegador | Nada além do [Playwright](#navegador-playwright) ou do [Selenium](#navegador-selenium). |
+| Engine ou outra API | Nada: [ligue suas próprias funções](#qualquer-outra-api). |
 
 ### C++17
 
@@ -89,7 +90,7 @@ mouse.scroll(-600)                # rola para baixo
 #include "mousenoise.hpp"
 
 int main() {
-    mousenoise::Mouse mouse(mousenoise::profiles::natural());   // a classe Mouse é só Windows
+    mousenoise::Mouse mouse(mousenoise::profiles::natural());   // pronto no Windows
     mouse.move_to(800, 400);
     mouse.click(300, 300);
     mouse.drag_to(1200, 420);
@@ -106,6 +107,13 @@ for p in generate_path((100, 300), (900, 250), seed=42):
     print(f"{p.t:.3f}s  x={p.x:.1f}  y={p.y:.1f}")
 ```
 
+Ou desenhe o movimento num arquivo de imagem, direto do terminal, para escolher o estilo:
+
+```bash
+python -m mousenoise --profile precise --speed 1.5 --set tremor_px=0 --open
+python -m mousenoise 100,300 500,100 900,300 --width 40 -o caminho.svg
+```
+
 ### Métodos da classe `Mouse` (Python)
 
 | Método | O que faz |
@@ -115,7 +123,7 @@ for p in generate_path((100, 300), (900, 250), seed=42):
 | `move_through([(x1, y1), (x2, y2)])` | [Passa por vários pontos](#passar-por-vários-pontos-e-desenhar) sem parar. |
 | `click(x, y, button="left", clicks=1)` | Move e clica. Sem `x` e `y`, clica no lugar. |
 | `double_click(x, y)` | Clique duplo. Para triplo, `click(x, y, clicks=3)`. |
-| `click_box(left, top, width, height)` | Clica dentro de um elemento, num ponto que varia a cada vez. |
+| `click_box(left, top, width, height)` | Clica dentro de um elemento, num ponto que varia a cada vez. Aceita também a caixa inteira. |
 | `drag_to(x, y, button="left")` | Aperta, move e solta. O botão é solto mesmo se der erro ou Ctrl+C. |
 | `scroll(amount)` | [Rola a página](#rolar-a-página): positivo sobe, negativo desce. |
 | `hold(button="left")` | Botão apertado só dentro do `with`. Há também `press()` e `release()`. |
@@ -145,6 +153,9 @@ Os que movem aceitam `target_width` e `speed` ([o que fazem](#mover-até-um-elem
 | Trocar o estilo com o programa rodando | `mouse.profile = "fast"` |
 | Nunca passar do alvo | `mouse.move_to(x, y, overshoot_chance=0)` |
 | Linha reta, sem humanização | `mouse.move_to(x, y, profile="robotic")` |
+| Usar com `await` | `mouse = AsyncMouse()` |
+| Automatizar uma página | `playwright_mouse(page)` ou `selenium_mouse(driver)` |
+| Ver o movimento antes de usar | `python -m mousenoise --open` |
 | Só os pontos, sem mover | `mouse.path_to(x, y)` ou `generate_path(a, b)` |
 
 ## Escolhendo o estilo do movimento
@@ -366,32 +377,81 @@ clicar(700, 480, 120, 40)
 
 ### Navegador (Playwright)
 
-O `CallbackBackend` liga o MouseNoise a qualquer API. Aqui os eventos vão direto para a página, inclusive em modo headless, e o mouse do computador fica livre:
+Os eventos vão direto para a página, inclusive em modo headless, e o mouse do seu computador fica livre:
+
+```python
+from mousenoise import playwright_mouse
+
+mouse = playwright_mouse(page, profile="natural")
+mouse.click_box(page.locator("button").bounding_box())
+mouse.scroll(-600)                                         # no navegador, a unidade é px
+```
+
+Na versão assíncrona do Playwright, é igual, com `await`:
+
+```python
+from mousenoise import async_playwright_mouse
+
+mouse = async_playwright_mouse(page)
+await mouse.click_box(await page.locator("button").bounding_box())
+```
+
+Exemplo completo, pronto para rodar: [`playwright_click.py`](python/examples/playwright_click.py).
+
+### Navegador (Selenium)
+
+```python
+from mousenoise import element_box, selenium_mouse
+
+mouse = selenium_mouse(driver)
+mouse.click_box(element_box(driver.find_element("css selector", "button")))
+```
+
+Use `element_box`, e não `element.rect`: o segundo conta a partir do topo da página e erra depois de rolar.
+
+### Qualquer outra API
+
+O `CallbackBackend` liga o MouseNoise às suas próprias funções. Só `move` é obrigatória:
 
 ```python
 from mousenoise import CallbackBackend, Mouse
 
 mouse = Mouse(CallbackBackend(
-    move=page.mouse.move,
-    press=lambda button: page.mouse.down(button=button, click_count=mouse.click_count),
-    release=lambda button: page.mouse.up(button=button, click_count=mouse.click_count),
-    scroll=lambda dx, dy: page.mouse.wheel(dx, -dy),       # no navegador, positivo desce
+    move=lambda x, y: print("mover", x, y),
+    press=lambda button: print("apertar", button),
+    release=lambda button: print("soltar", button),
+    scroll=lambda dx, dy: print("rolar", dx, dy),          # dy > 0 sobe
 ))
-box = page.locator("button").bounding_box()
-mouse.click_box(box["x"], box["y"], box["width"], box["height"])
-mouse.scroll(-600)                                         # aqui a unidade é px
+mouse.click(300, 200)
 ```
 
-Sem o `click_count`, a página recebe dois cliques soltos em vez de um clique duplo.
+Em C++, fora do Windows ou numa engine, é a mesma ideia:
 
-Exemplo completo, pronto para rodar: [`playwright_click.py`](python/examples/playwright_click.py).
+```cpp
+mousenoise::Backend b;
+b.move    = [](int x, int y) { /* sua API */ };
+b.press   = [](mousenoise::Button botao) { /* sua API */ };
+b.release = [](mousenoise::Button botao) { /* sua API */ };
+mousenoise::Mouse mouse(b, mousenoise::profiles::natural());
+mouse.click(300, 200);
+```
 
 ### Sem travar o seu programa
 
-Os movimentos são bloqueantes. Em interface gráfica ou `asyncio`, rode em outra thread:
+Os movimentos da classe `Mouse` são bloqueantes. Com `asyncio`, use `AsyncMouse`, que tem os mesmos métodos:
 
 ```python
-await asyncio.to_thread(mouse.move_to, 800, 400)                      # asyncio (Python 3.9+)
+from mousenoise import AsyncMouse
+
+mouse = AsyncMouse(profile="natural")
+await mouse.click(300, 300)
+async with mouse.hold():
+    await mouse.move_through([(300, 200), (420, 260)])
+```
+
+Cancelar a tarefa interrompe o movimento e solta o botão. Em interface gráfica, rode em outra thread:
+
+```python
 threading.Thread(target=mouse.move_to, args=(800, 400)).start()       # Tkinter, Qt...
 ```
 
@@ -633,7 +693,8 @@ Tabela completa em [SPEC.md §2](SPEC.md#2-perfil).
 
 - **Bloqueante:** `move_to`, `play` e `follow` bloqueiam a thread atual até terminar; use `Tracker.step()` no seu próprio loop ou outra thread se precisar.
 - **Rolagem fora do Windows:** o sistema só aceita "cliques" inteiros da rodinha. Um valor que não seja múltiplo de 120 é guardado e completa a rolagem seguinte.
-- **`Mouse` em C++ é só Windows**; em outras plataformas use `generate_path`/`Tracker` + `play`.
+- **`Mouse` em C++ já vem pronto só no Windows.** Em outros sistemas, [passe suas funções](#qualquer-outra-api).
+- **Selenium é mais lento:** cada ponto é um pedido ao navegador, então movimentos muito rápidos podem demorar um pouco mais que o previsto.
 - **O overshoot passa alguns pixels do alvo.** Em alvos colados na borda da tela isso pode atrapalhar, principalmente no modo relativo. Desligue com `PROFILES["natural"].with_(overshoot_chance=0)`.
 - **Modo relativo na área de trabalho:** com "Aprimorar precisão do ponteiro" ligado, o Windows acelera os deltas e o cursor não para no ponto exato. Na área de trabalho, use o modo absoluto (padrão).
 - **Vários monitores com escalas diferentes:** o Windows pode converter as coordenadas entre eles. Confira o ponto antes de clicar.
